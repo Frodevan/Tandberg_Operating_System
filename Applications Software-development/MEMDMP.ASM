@@ -45,10 +45,6 @@
 ;//         NOTE: The program does not distinguish between comma or space when
 ;//               parsing through input. These can be used interchangingly.
 ;//
-;//         NOTE: This version will use the XMON API directly for console output.
-;//               These will not support reassignement of CO. However, later
-;//               versions will use the TOS API and CO properly.
-;//
 ;//
 ;//         Changelog:
 ;//
@@ -73,6 +69,10 @@
 ;//
 ;//                 -> Version ID written to 0x2700
 ;//
+;//             1.7: Entry at 0x2000
+;//
+;//                 -> Uses TOS device-files for text output, instead of XMON API
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -92,7 +92,6 @@ CR          EQU     00DH        ; Cartridge Return
 ;
 ; XMON system calls
 ;
-TTO         EQU     00043H      ; Console output
 DSRDW       EQU     00073H      ; Read from disk with wait
 DSWRW       EQU     00076H      ; Write to disk with wait
 
@@ -112,6 +111,7 @@ PUTBIN      EQU     0FD1BH      ; Output a given number of raw bytes
 ; TOS standard files
 ;
 CI_FCB      EQU     0FF00H      ; Console input abstract file FCB pointer
+CO_FCB      EQU     0FF02H      ; Console output abstract file FCB pointer
 SO_FCB      EQU     0FF06H      ; Standard output abstract file FCB pointer
 
 ;
@@ -375,7 +375,11 @@ print_str:
         MOV         A,M
         ANA         A
         RZ
-        CALL        TTO
+        PUSH        H
+        LHLD        CO_FCB
+        CALL        OUTCHAR
+        JC          break_quit_program
+        POP         H
         INX         H
         JMP         print_str
 
@@ -689,4 +693,4 @@ data_buffer:
 
         ORG         SIGNATURE
         DB          'MEMDMP'
-        DB          '106'
+        DB          '107'
