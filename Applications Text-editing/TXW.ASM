@@ -127,16 +127,26 @@
 ;//         Batch-file line:
 ;//
 ;//             [:<Tn>:]<filename>
+;//             ![message]
 ;//
 ;//                 filename    Name of input file target
+;//                 message     Text to print to console for a message-break
+;//
 ;//
 ;//                 Drive type T:
+;//                     F       Floppy (Intel ISIS)
+;//
+;//                 Drive type T, TOS21 v1.x only:
 ;//                     A       Floppy (IBM 3740, ASCII)
 ;//                     B       Floppy (IBM 3740, ASCII)
-;//                     F       Floppy (Intel ISIS)
 ;//                     I       Floppy (IBM 3740, EBCDIC)
 ;//                     J       Floppy (IBM 3740, EBCDIC)
 ;//                     M       Tape
+;//
+;//                 Drive type T, TOS-II only:
+;//                     D       Floppy (double-sided double-density TOS)
+;//                     I       Floppy (double-sided double-density IBM 3740)
+;//                     J       Floppy (single-sided single-density IBM 3740)
 ;//
 ;//
 ;//         Changelog:
@@ -166,6 +176,8 @@
 ;//                 -> Fixes the console output pause bug from v1.5
 ;//
 ;//             2.0: Entry at 0x2800
+;//
+;//                 -> Adds message-breaks to batch files
 ;//
 
 
@@ -204,6 +216,7 @@ SIGNATURE   EQU     02700H      ; Program signature
 OUTCHAR     EQU     0FD0CH      ; Output single character
 GET         EQU     0FD0FH      ; Input string, inclusive CR
 PUT         EQU     0FD12H      ; Output string of characters, inclusive CR
+PUTSTR      EQU     0FD15H      ; Output string of characters, exclusive CR
 OPEN        EQU     0FD1EH      ; Open block device
 CLOSE       EQU     0FD27H      ; Close block device
 EDWH        EQU     0FD2DH      ; Convert word to 4-character ASCII hexadecimal
@@ -212,6 +225,7 @@ PHYSINT     EQU     0FDDFH      ; Initialize FCB from full file designator
 ;
 ; TOS standard files
 ;
+CI_FCB      EQU     0FF00H      ; Console input abstract file FCB pointer
 CO_FCB      EQU     0FF02H      ; Console output abstract file FCB pointer
 SI_FCB      EQU     0FF04H      ; Standard input abstract file FCB pointer
 SO_FCB      EQU     0FF06H      ; Standard output abstract file FCB pointer
@@ -252,7 +266,7 @@ PN_TYPE_3   EQU     008H        ; Page number format: Page ####
 
         ORG         SIGNATURE
         DB          'TXW',NULL,NULL,NULL
-        DB          '107'
+        DB          '200'
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -603,9 +617,30 @@ open_next_file_in_batch:
         CALL        GET
         RC
         ;
-        ; Create file FCB from filename
+        ; Check if batch-file line is a console message instead of a filename
         ;
         LXI         H,input_line_buffer
+        MOV         A,M
+        CPI         '!'
+        JNZ         open_file_in_batch
+        ;
+        ; If so, print message to console and wait for user affirmation
+        ;
+        INX         H
+        XCHG
+        LHLD        CO_FCB
+        CALL        PUTSTR
+        RC
+        LXI         D,input_line_buffer
+        LHLD        CI_FCB
+        CALL        GET
+        RC
+        JMP         open_next_file_in_batch
+
+open_file_in_batch:
+        ;
+        ; Create file FCB from filename
+        ;
         XRA         A
         CALL        PHYSINT
         RC

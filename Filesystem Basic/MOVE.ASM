@@ -55,10 +55,6 @@
 ;//         NOTE: If SO is not assigned, SL is used. If neither SO or SL are
 ;//               assigned, then CO is chosen as output as a last-resort.
 ;//
-;//         NOTE: This version takes the start of user-RAM from TOS, a feature that
-;//               was first introduced with TOS v1.7. Due to this, this version of
-;//               MOVE will not work with older versions of TOS.
-;//
 ;//
 ;//         Changelog:
 ;//
@@ -96,6 +92,9 @@
 ;//                 -> Ctrl-characters are output using TOS when SO is CO, not XMON
 ;//
 ;//             2.0a: Entry at 0x2800
+;//
+;//                 -> Hardcoded to 54KB user RAM
+;//                 -> Adds support for 16-bit block lengths
 ;//
 
 
@@ -151,11 +150,6 @@ EDHB        EQU     0FD30H      ; Convert 2-character ASCII hexadecimal to byte
 PHYSINT     EQU     0FDDFH      ; Initialize FCB from full file designator
 
 ;
-; TOS constants
-;
-RAMST       EQU     0FDFCH      ; Address to start of user-RAM
-
-;
 ; TOS standard files
 ;
 CI_FCB      EQU     0FF00H      ; Console input abstract file FCB pointer
@@ -199,7 +193,7 @@ OT_ENUM_OT  EQU     4           ; Other output
 
         ORG         SIGNATURE
         DB          'MOVE',NULL,NULL
-        DB          '107'
+        DB          '200'
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -300,7 +294,7 @@ use_small_buffer:
         ;
         ; Only reserve 1000 bytes for the main buffer
         ;
-        LHLD        RAMST
+        LXI         H,program_end
         SHLD        data_buffer_ptr
         LXI         H,1000
         SHLD        data_buffer_size
@@ -310,7 +304,7 @@ use_big_buffer:
         ;
         ; Find start of user-memory to use as buffer address
         ;
-        LHLD        RAMST
+        LXI         H,program_end
         SHLD        data_buffer_ptr
         ;
         ; Find size by subtracting buffer start from start of TOS buffers
@@ -1222,9 +1216,11 @@ end_of_input:
         LHLD        data_buffer_ptr
         MOV         A,H
         CMA
-        INR         A
         MOV         B,A
-        MVI         C,000H
+        MOV         A,L
+        CMA
+        MOV         C,A
+        INX         B
         XCHG
         DAD         B
         SHLD        data_buffer_size
@@ -1839,3 +1835,4 @@ input_file_prompt_str:
         DB          'Input file: ',CR
 page_ength_prompt_str:
         DB          'Page length: ',CR
+program_end:

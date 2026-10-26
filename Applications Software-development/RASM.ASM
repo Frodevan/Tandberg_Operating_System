@@ -52,11 +52,6 @@
 ;//             $DB             Include all data in listing for DB expressions
 ;//
 ;//
-;//         NOTE: This program uses TOS to determine the start of User-RAM. This
-;//               feature was not, however, available before TOS version 1.7. As
-;//               such, TOS v1.7 or more recent is required to run this.
-;//
-;//
 ;//         Changelog:
 ;//
 ;//             v2.2a: Entry at 0xBC00
@@ -86,6 +81,10 @@
 ;//                 -> Fixes the $E bug from v2.2a
 ;//
 ;//             v3.0a: Entry at 0x2800
+;//
+;//                 -> Hardcoded for the full 54KB user RAM
+;//                 -> No longer checks if TOS file assignement buffers have been
+;//                    accidentally overwritten
 ;//
 
 
@@ -142,7 +141,6 @@ EDWH        EQU     0FD2DH      ; Convert word to 4-character ASCII hexadecimal
 ; TOS constants
 ;
 DEV_BB_PTR  EQU     0FDF2H      ; Reference to byte-bucket (void) device file
-RAMST       EQU     0FDFCH      ; Address to start of user-RAM
 
 ;
 ; TOS standard files
@@ -153,6 +151,11 @@ SI_FCB      EQU     0FF04H      ; Standard input abstract file FCB pointer
 SO_FCB      EQU     0FF06H      ; Standard output abstract file FCB pointer
 SL_FCB      EQU     0FF08H      ; Standard line-printer output abstract file FCB pointer
 AL_FCB      EQU     0FF0EH      ; Auxilliary line-printer output abstract file FCB pointer
+
+;
+; TOS File Control Block, block device variables
+;
+FCB_DRVFMT  EQU     01BH        ; Media format
 
 ;
 ; FCB mode flags
@@ -262,7 +265,7 @@ IC_WI_MOVE  EQU     13          ; Move instruction, word register and immediate 
 
         ORG         SIGNATURE
         DB          'RASM',NULL,NULL
-        DB          '204'
+        DB          '300'
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -333,36 +336,9 @@ init_first_pass:
 ;//////////////////////////////////////////////////////////////////////////////
 
         ;
-        ; Check integrety of assigned files
-        ;
-source_file_ready:
-        ;
-        ; Check that program did not overwrite any dynamic TOS buffers
-        ;
-        LHLD        BUFLIM
-        LXI         D,end_of_program - 1
-        MOV         A,H
-        CMP         D
-        JNZ         check_buflim_addr_digit
-        MOV         A,L
-        CMP         E
-check_buflim_addr_digit:
-        JNC         tos_buffers_ok
-        ;
-        ; If so, report error to user and reboot to recover TOS
-        ;
-        LXI         D,buffer_conflict_str
-        LHLD        CO_FCB
-        CALL        PUT
-        RST         RST0
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
         ; Make sure output file can take data
         ;
-tos_buffers_ok:
+source_file_ready:
         ;
         ; Check if output file has been assigned
         ;
@@ -476,14 +452,14 @@ initial_page_size_ready:
         ;
         CALL        parse_command_line_args
         ;
-        ; Set end of dynamic buffer area to start of RASM program
+        ; Set end of dynamic buffer area to start of TOS
         ;
-        LXI         H,beginning
+        LHLD        BUFLIM
         SHLD        symbol_buffer_end_ptr
         ;
-        ; Set start of buffer to start of user RAM
+        ; Set start of buffer to end of RASM program
         ;
-        LHLD        RAMST
+        LXI         H,end_of_program
         SHLD        symbol_buffer_start_ptr
         MVI         M,NULL
         ;
@@ -3193,6 +3169,8 @@ reset_block_device_file:
         ; Reset mode of input file, by clearing appropriate file-mode flags
         ;
 reset_file_state:
+        PUSH        D
+        PUSH        H
         INX         H
         MOV         A,M
         ANI         FM_ASSIGNED
@@ -3202,15 +3180,27 @@ reset_file_state:
 file_mode_mask_ready:
         ANA         M
         MOV         M,A
+        DCX         H
         ;
         ; Reset buffer-length of input file
         ;
+        LXI         D,FCB_DRVFMT
+        DAD         D
+        LXI         D,128
+        MOV         A,M
+        ANI         008H
+        JZ          file_block_size_ready
+        LXI         D,256
+file_block_size_ready:
+        POP         H
         INX         H
         INX         H
         INX         H
-        MVI         M,128           ; FCB + FCB_BUFLEN
         INX         H
-        MVI         M,000H
+        MOV         M,E             ; FCB + FCB_BUFLEN
+        INX         H
+        MOV         M,D
+        POP         D
         RET
 
 
@@ -6992,8 +6982,6 @@ name_nr_in_line_count:
 
 source_file_missing_str:
         DB          'No source file',CR
-buffer_conflict_str:
-        DB          'Buffer conflict. Too many files assigned',CR
 invalid_output_file_str:
         DB          'Illegal assignment on SO',CR
 final_err_report_str:
@@ -7001,8 +6989,7 @@ final_err_report_str:
 end_error_str:
         DB          '      ****ERROR**** END MISSING',CR,NULL
 rasm_title_str:
-        DB          'TDV 2100 ASSEMBLER V.2.4',NULL,CR
+        DB          'TDV 2100 ASSEMBLER V.3.0',NULL,CR
 error_str:
         DB          '****ERROR****: 00',CR,NULL
-        DB          NULL
 end_of_program:

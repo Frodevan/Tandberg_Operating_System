@@ -35,15 +35,15 @@
 ;//             [:<Tn>:]<obj_file>      Link next object-file (pass 1)
 ;//             /                       End of pass 1, do pass 2 and exit program
 ;//
-;//                 Tn          Drive type and number, default :F0:
+;//                 Tn          Drive type and number, default :D0:
 ;//                 obj_file    Object-file name
 ;//                 param       Parameter name
 ;//                 addr        Hexadecimal absolute memory address (0-FFFF)
 ;//                 lines       Number of lines per page on the line printer (24-255)
 ;//
 ;//                 Drive type T:
-;//                     F       Floppy
-;//                     M       Tape
+;//                     F       Floppy, TOS single-sided single-density
+;//                     D       Floppy, TOS double-sided double-density
 ;//
 ;//                 Drive number n:
 ;//                     0-3
@@ -69,9 +69,10 @@
 ;//               labels that were missed by the first pass, and these will
 ;//               generate a "Symbol not found in pass 2" error.
 ;//
-;//         NOTE: This program uses TOS to determine the start of User-RAM. This
-;//               feature was not, however, available before TOS version 1.7. As
-;//               such, TOS v1.7 or more recent is required to run this.
+;//         NOTE: This program is hardcoded to require 54KB of user RAM.
+;//
+;//         NOTE: Using drive type D requires TOS-II, and is not available under
+;//               any version of TOS v1.x.
 ;//
 ;//
 ;//         Object-file format:
@@ -155,6 +156,12 @@
 ;//
 ;//             2.0: Entry at 0x2800
 ;//
+;//                 -> Hardcoded for 54KB memory available
+;//                 -> Introduces a bug where the binary file-buffer end check will
+;//                    not work as intended, potentially overwriting TOS in memory
+;//                 -> Removes support for drive type M
+;//                 -> Adds support for drive type F
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -199,10 +206,9 @@ EDWH        EQU     0FD2DH      ; Convert word to 4-character ASCII hexadecimal
 ;
 ; TOS constants
 ;
-TABTC_PTR   EQU     0FDE6H      ; Pointer to Tandberg tape cartridge device driver
+TABTD_PTR   EQU     0FDE6H      ; Pointer to Tandberg double-sided floppy disk device driver
 TABIN_PTR   EQU     0FDEAH      ; Pointer to Intel floppy disk device driver
 BB_FCB_PTR  EQU     0FDF2H      ; Pointer to output sink device file
-RAMST       EQU     0FDFCH      ; Address to start of user-RAM
 
 ;
 ; TOS standard files
@@ -241,7 +247,7 @@ FM_BINARY   EQU     004H        ; Binary flag
 
         ORG         SIGNATURE
         DB          'LINK',NULL,NULL
-        DB          '102'
+        DB          '200'
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -361,9 +367,9 @@ printer_file_ready:
         ORA         L
         STA         batch_file_flag
         ;
-        ; Get the start of User-RAM
+        ; Get the start of free User-RAM
         ;
-        LHLD        RAMST
+        LXI         H,program_end
         ;
         ; Set addresses to data-buffers
         ;
@@ -868,6 +874,11 @@ prepare_objectfile_name:
         XRA         A
         STA         SRC_FILE_FCB + FCB_DRVNR
         ;
+        ; Set default drive type to type D
+        ;
+        MVI         A,1
+        STA         SRC_FILE_FCB + FCB_DEVTYP
+        ;
         ; Check for drive designator, otherwise use same drive type as before
         ;
         LXI         H,current_operation_str
@@ -890,7 +901,7 @@ objectfile_drive_type_char_ready:
         CPI         'F'
         JZ          objectfile_drive_type_ready
         MVI         B,1
-        CPI         'M'
+        CPI         'D'
         JNZ         invalid_objectfile_handle
 objectfile_drive_type_ready:
         INX         H
@@ -1053,18 +1064,20 @@ invalid_objectfile_handle:
         ;
 open_objectfile:
         ;
-        ; Reset up file control block buffer
+        ; Reset FCB buffer and select device driver based on device type
         ;
+        LDA         SRC_FILE_FCB + FCB_DEVTYP
+        ANI         001H
+        JNZ         prepare_type_d_obj_file
         LXI         H,128
         SHLD        SRC_FILE_FCB + FCB_BUFLEN
-        ;
-        ; Select correct device driver based on device type
-        ;
         LHLD        TABIN_PTR
-        LDA         SRC_FILE_FCB + FCB_DEVTYP
-        ORA         A
-        JZ          objectfile_driver_ready
-        LHLD        TABTC_PTR
+        JMP         objectfile_driver_ready
+
+prepare_type_d_obj_file:
+        LXI         H,256
+        SHLD        SRC_FILE_FCB + FCB_BUFLEN
+        LHLD        TABTD_PTR
 objectfile_driver_ready:
         ;
         ; Set up device driver references in object file fcb
@@ -1394,7 +1407,7 @@ get_object_file_info_str:
         LDAX        D
         ANI         001H
         JZ          obj_file_info_drive_type_ready
-        MVI         M,'M'
+        MVI         M,'D'
 obj_file_info_drive_type_ready:
         INX         H
         INX         D
@@ -2371,7 +2384,7 @@ link_file_entry_ready:
         LHLD        TABIN_PTR
         ORA         A
         JZ          link_obj_file_driver_selected
-        LHLD        TABTC_PTR
+        LHLD        TABTD_PTR
 link_obj_file_driver_selected:
         SHLD        SRC_FILE_FCB + FCB_OPEN
         LXI         D,006H
@@ -2435,6 +2448,11 @@ link_obj_file_copy_filename_loop:
         ; Set object file block size
         ;
         LXI         H,128
+        LDA         SRC_FILE_FCB + FCB_DEVTYP
+        ANI         001H
+        JZ          obj_file_block_size_ready
+        LXI         H,256
+obj_file_block_size_ready:
         SHLD        SRC_FILE_FCB + FCB_BUFLEN
         POP         H
         ;
@@ -3436,9 +3454,9 @@ SRC_FILE_FCB:
 ;//////////////////////////////////////////////////////////////////////////////
 
 file_data_buffer:
-        DS          128
+        DS          256
 file_linking_buffer:
-        DS          128
+        DS          256
 
 command_str:
         DS          80
@@ -3560,7 +3578,7 @@ externals_missing_str:
 routine_table_header_str:
         DB          'Routine table',CR
 program_title_str:
-        DB          'TDV 2100 LINKER V.1.2',CR
+        DB          'TDV 2100 LINKER V.2.0',CR
 program_str:
         DB          'Program: ',NULL
 bad_record_str:
@@ -3569,3 +3587,4 @@ symbol_missing_str:
         DB          'Symbol not found in pass2. Linker error.',CR,LF,NULL
 xref_header_str:
         DB          'Symbol Addr   Defined      Used',CR
+program_end:

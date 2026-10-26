@@ -29,12 +29,6 @@
 ;//               source code actually correctly assembles in ASM/RASM before
 ;//               running it through XREF.
 ;//
-;//         NOTE: This versions will use the TOS start of memory constant to set
-;//               the start of the free memory pool. As this constant was first
-;//               introduced with TOS v1.7, this version is incompatible with any
-;//               older versions of TOS. On the other hand, it will take use of the
-;//               full 54KB in machines equipped with this.
-;//
 ;//
 ;//         Changelog:
 ;//
@@ -93,6 +87,8 @@
 ;//
 ;//             2.0: Entry at 0x2800
 ;//
+;//                 -> Hardcoded to require the full 54KB of user RAM
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -122,6 +118,7 @@ SEMICOLON   EQU     03BH        ; Semicolon
 ; XMON and TOS system data
 ;
 SIGNATURE   EQU     02700H      ; Program signature
+BUFLIM      EQU     0272EH      ; Lowest address of current TOS buffers
 
 ;
 ; TOS system calls
@@ -130,11 +127,6 @@ OUTCHAR     EQU     0FD0CH      ; Output single character
 GET         EQU     0FD0FH      ; Input string, inclusive CR
 PUT         EQU     0FD12H      ; Output string of characters, inclusive CR
 PUTSTR      EQU     0FD15H      ; Output string of characters, exclusive CR
-
-;
-; TOS constants
-;
-RAMST       EQU     0FDFCH      ; Address to start of user-RAM
 
 ;
 ; TOS standard files
@@ -159,7 +151,7 @@ ERROR_2E    EQU     02EH        ; IMPROPER ASSIGNMENT FORMAT
 
         ORG         SIGNATURE
         DB          'XREF',NULL,NULL
-        DB          '106'
+        DB          '200'
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -170,7 +162,6 @@ ERROR_2E    EQU     02EH        ; IMPROPER ASSIGNMENT FORMAT
 
         ORG         02800H
 start:
-program_origin:
         ;
         ; Zero all uninitialized working variables
         ;
@@ -187,7 +178,7 @@ program_origin:
         ;
         ; Set start of free ram pool
         ;
-        LHLD        RAMST
+        LXI         H,program_end
         SHLD        free_mem_start_addr
 
 
@@ -1074,7 +1065,9 @@ allocate_memory:
         ; Use subtraction to get (negative) number of bytes free in pool
         ;
         PUSH        D
-        LXI         D,program_origin
+        XCHG
+        LHLD        BUFLIM
+        XCHG
         MOV         A,E
         CMA
         MOV         E,A
@@ -1848,7 +1841,7 @@ header_str:
 margin_str:
         DB          LF,LF,LF,LF,CR
 program_title_str:
-        DB          'TDV 2100 SYMBOL CROSS REFERENCE, V.1.6'
+        DB          'TDV 2100 SYMBOL CROSS REFERENCE, V.2.0'
 program_title_str_end:
         DB          CR
 page_number_str:
@@ -1863,3 +1856,4 @@ two_space_str:
         DB          '  '
 newline_str:
         DB          CR
+program_end:

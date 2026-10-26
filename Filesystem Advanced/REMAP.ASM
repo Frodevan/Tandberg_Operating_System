@@ -6,19 +6,20 @@
 ;//
 ;//             [$:<Tn>:]
 ;//
-;//                 Tn          Drive type and number, default :F0:
+;//                 Tn          Drive type and number, default :D0:
 ;//
 ;//                 Drive type T:
-;//                     F       Floppy
+;//                     D       Floppy, TOS double-sided double-density
+;//                     F       Floppy, TOS single-sided single-density
 ;//
 ;//                 Drive number n:
 ;//                     0-3
 ;//
 ;//
-;//         Regenerates the ISIS.MAP file based on the blocks allocated to all the
-;//         files currently present in the file directory. This tool will reverse
-;//         any manual alteration to ISIS.MAP, for instances sector-reservations
-;//         done by tools like DROP.
+;//         Regenerates the mapfile based on the blocks allocated to all the files
+;//         currently present in the file directory. This tool will reverse any
+;//         manual alteration to ISIS.MAP, for instances sector-reservations done
+;//         by tools like DROP.
 ;//
 ;//
 ;//         Changelog:
@@ -47,6 +48,11 @@
 ;//
 ;//             2.0: Entry at 0x2800
 ;//
+;//                 -> Adds support for drive type D
+;//                 -> Changes the default drive to :D0:
+;//                 -> Stop parsing the directory at the start of the final block
+;//                    of unused file entries
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -56,16 +62,29 @@
 ;//////////////////////////////////////////////////////////////////////////////
 
 ;
+; Flag values
+;
+FALSE       EQU     0           ; Boolean False
+
+;
 ; ASCII control characters
 ;
 NULL        EQU     000H        ; Null character
 CR          EQU     00DH        ; Cartridge Return
 
 ;
+; XMON constants
+;
+DISK_TRACK  EQU     00100H      ; Multiplier for floppy disk track
+DISK_SECTOR EQU     00001H      ; Multiplier for floppy disk sector
+
+;
 ; XMON system calls
 ;
 DSRDW       EQU     00073H      ; Read from disk with wait
 DSWRW       EQU     00076H      ; Write to disk with wait
+DDSRDW      EQU     00097H      ; Read from double-sided disk with wait
+DDSWRW      EQU     0009AH      ; Write to double-sided disk with wait
 
 ;
 ; XMON and TOS system data
@@ -78,6 +97,7 @@ SIGNATURE   EQU     02700H      ; Program signature
 INCHAR      EQU     0FD09H      ; Input single character
 PUT         EQU     0FD12H      ; Output string of characters, inclusive CR
 LOCDIR      EQU     0FD85H      ; Look up filetable entry of filename on disk
+DNEXTFILE   EQU     0FDB8H      ; Get next file on double-sided disk
 
 ;
 ; TOS standard files
@@ -103,18 +123,7 @@ ERROR_36    EQU     036H        ; SECTOR NUMBER = 0 OR > 26
 
         ORG         SIGNATURE
         DB          'REMAP',NULL
-        DB          '106'
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Program entry
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ORG         02800H
-start:
-        JMP         beginning
+        DB          '200'
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -123,33 +132,37 @@ start:
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-beginning:
+        ORG         02800H
+start:
         ;
         ; Check if a drive designator has been provided as a command line arg
         ;
         LHLD        CI_FCB
         CALL        INCHAR
         RC
+        STA         input_char
         CPI         CR
-        JZ          use_default_drive
+        JZ          drive_ready
         ;
-        ; Verify custom drive designator to be a valid Intel type device
+        ; Get custom drive designator and verify drive number
         ;
         CPI         ':'
         JNZ         invalid_input
         CALL        INCHAR
         RC
+        STA         input_char
         CALL        to_uppercase
-        CPI         'F'
-        JNZ         invalid_drive_type
+        STA         drive_type
         CALL        INCHAR
         RC
+        STA         input_char
         SUI         '0'
         CPI         4
         JNC         invalid_drive_nr
         STA         drive_number
         CALL        INCHAR
         RC
+        STA         input_char
         CPI         ':'
         JNZ         invalid_input
         ;
@@ -160,7 +173,17 @@ flush_next_char:
         RC
         CPI         CR
         JNZ         flush_next_char
-        JMP         start_remap
+        STA         input_char
+drive_ready:
+        ;
+        ; Verify valid drive type
+        ;
+        LDA         drive_type
+        CPI         'D'
+        JZ          d_start_remap
+        CPI         'F'
+        JZ          f_start_remap
+        JMP         invalid_drive_type
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -193,13 +216,32 @@ invalid_input:
 
 invalid_drive_type:
         MVI         B,ERROR_1D
+        JMP         flush_input_after_error
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Print status message
+        ;
+remap_complete:
+        LXI         D,remapping_done_str
+        LHLD        CO_FCB
+        CALL        PUT
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
 flush_input_after_error:
         ;
         ; Flush remaining command line arguments
         ;
+        LDA         input_char
 flush_next_char_after_error:
         CPI         CR
         JZ          quit_with_error
+        LHLD        CI_FCB
         CALL        INCHAR
         RC
         JMP         flush_next_char_after_error
@@ -217,25 +259,29 @@ quit_with_error:
 ;//////////////////////////////////////////////////////////////////////////////
 
 drive_number:
-        DS          1
+        DB          0
+input_char:
+        DB          NULL
+drive_type:
+        DB          'D'
 disk_mapfile_block_1_ref:
         DS          2
 disk_mapfile_block_2_ref:
         DS          2
 linking_block_buffer:
-        DS          128
+        DS          256
 dir_linking_block_ptr:
         DS          2
 dir_block_count:
         DS          1
 dir_data_buffer:
-        DS          128
+        DS          256
 file_entry_linking_block_ref_ptr:
         DS          2
 file_entry_counter:
         DS          1
 file_entry_linking_block_buffer:
-        DS          128
+        DS          256
 file_entry_linking_block_ptr:
         DS          2
 file_entry_next_linking_block_ref:
@@ -243,9 +289,376 @@ file_entry_next_linking_block_ref:
 file_linking_block_count:
         DS          1
 mapfile_data_buffer:
-        DS          256
+        DS          512
 file_entry_status_byte_ptr:
         DS          2
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     Main program: Remap double-sided TOS disk
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+d_start_remap:
+        ;
+        ; Get block addresses to disk mapfile data
+        ;
+        LXI         H,1*DISK_TRACK + 1*DISK_SECTOR
+        SHLD        disk_mapfile_block_1_ref
+        INX         H
+        SHLD        disk_mapfile_block_2_ref
+        ;
+        ; Clear RAM to be used as mapfile data buffer
+        ;
+        LXI         H,mapfile_data_buffer
+        LXI         B,512
+d_clear_next_byte:
+        MVI         M,000H
+        INX         H
+        DCX         B
+        MOV         A,C
+        ORA         B
+        JNZ         d_clear_next_byte
+        ;
+        ; Load error-file blocklist, and map all blocks declared by it
+        ;
+        LXI         B,1*DISK_TRACK + 3*DISK_SECTOR
+        LXI         H,file_entry_linking_block_buffer
+        SHLD        file_entry_linking_block_ptr
+        LDA         drive_number
+        CALL        DDSRDW
+        RC
+        MVI         A,2*32
+        STA         file_linking_block_count
+        CALL        d_map_blocklist
+        RC
+        ;
+        ; Load directory-file blocklists, and map all blocks declared by it
+        ;
+        LXI         B,1*DISK_TRACK + 4*DISK_SECTOR
+        LXI         H,file_entry_linking_block_buffer
+        LDA         drive_number
+        CALL        DDSRDW
+        RC
+        LXI         H,file_entry_linking_block_buffer
+        LXI         D,2*20
+        DAD         D
+        SHLD        file_entry_linking_block_ptr
+        MVI         A,2*(64 - 20)
+        STA         file_linking_block_count
+        CALL        d_map_blocklist
+        RC
+        LXI         B,1*DISK_TRACK + 5*DISK_SECTOR
+        LXI         H,file_entry_linking_block_buffer
+        SHLD        file_entry_linking_block_ptr
+        LDA         drive_number
+        CALL        DDSRDW
+        RC
+        MVI         A,2*64
+        STA         file_linking_block_count
+        CALL        d_map_blocklist
+        RC
+        ;
+        ; Set up directory iterator
+        ;
+        XRA         A
+        STA         d_directory_iterator
+        LDA         drive_number
+        STA         d_directory_iterator + 001H
+        ;
+        ; Scan through directory
+        ;
+d_check_next_file:
+        LXI         H,d_directory_iterator
+        CALL        DNEXTFILE
+        JC          d_abort_operation
+        ;
+        ; Check for end of directory block
+        ;
+        MOV         A,M
+        CPI         07FH
+        JZ          d_remap_files_done
+        ANA         A
+        JNZ         d_check_next_file
+        ;
+        ; Get linking block reference of next file entry in the directory block
+        ;
+        SHLD        file_entry_status_byte_ptr
+        LXI         D,01EH
+        DAD         D
+        SHLD        file_entry_linking_block_ref_ptr
+        MOV         C,M
+        INX         H
+        MOV         B,M
+d_remap_next_linking_block_of_file:
+        ;
+        ; Verify that linking block reference of file entry is active
+        ;
+        MOV         A,C
+        ORA         B
+        JZ          d_check_next_file
+        ;
+        ; Mark next linking block of file as used in the mapfile
+        ;
+        CALL        d_verify_block_reference
+        RC
+        CALL        d_mark_block_in_mapfile
+        ;
+        ; Load linking block, saving the reference to the next block in chain
+        ;
+        LDA         drive_number
+        LXI         H,file_entry_linking_block_buffer
+        CALL        DDSRDW
+        RC
+        INX         H
+        INX         H
+        MOV         E,M
+        INX         H
+        MOV         D,M
+        INX         H
+        SHLD        file_entry_linking_block_ptr
+        XCHG
+        SHLD        file_entry_next_linking_block_ref
+        ;
+        ; Prepare to go through all data-blocks defined by linking block
+        ;
+        MVI         A,2*63
+        STA         file_linking_block_count
+        CALL        d_map_blocklist
+        RC
+        ;
+        ; Advance to next linking block in file linking-block chain
+        ;
+        LHLD        file_entry_next_linking_block_ref
+        MOV         B,H
+        MOV         C,L
+        JMP         d_remap_next_linking_block_of_file
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Abort operation without updating map-file
+        ;
+d_abort_operation:
+        ANA         A
+        STC
+        RNZ
+
+
+;//////////////////////////////////////
+
+        ;
+        ; Write newly generated mapfile back to disk
+        ;
+d_remap_files_done:
+        LHLD        disk_mapfile_block_1_ref
+        MOV         B,H
+        MOV         C,L
+        LXI         H,mapfile_data_buffer
+        LDA         drive_number
+        CALL        DDSWRW
+        RC
+        LHLD        disk_mapfile_block_2_ref
+        MOV         B,H
+        MOV         C,L
+        LXI         H,mapfile_data_buffer + 256
+        LDA         drive_number
+        CALL        DDSWRW
+        RC
+        JMP         remap_complete
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Go through the data-blocks in a list of blocks at HL
+        ;
+d_map_blocklist:
+        ;
+        ; Check the next data-block in the list
+        ;
+d_check_next_data_block_ref:
+        ;
+        ; Check for end of linking block
+        ;
+        LDA         file_linking_block_count
+        ANA         A
+        RZ
+        ;
+        ; Get next data block reference from linking block
+        ;
+        LHLD        file_entry_linking_block_ptr
+        MOV         C,M
+        INX         H
+        MOV         B,M
+        INX         H
+        SHLD        file_entry_linking_block_ptr
+        DCR         A
+        STA         file_linking_block_count
+        ;
+        ; Check if data block is in use
+        ;
+        MOV         A,C
+        ORA         B
+        RZ
+        ;
+        ; Mark data block in mapfile
+        ;
+        CALL        d_verify_block_reference
+        RC
+        CALL        d_mark_block_in_mapfile
+        JMP         d_check_next_data_block_ref
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+d_mark_block_in_mapfile:
+        PUSH        B
+        ;
+        ; Get track number without head nr
+        ;
+        MOV         A,B
+        STA         d_current_track_and_head
+        ANI         07FH
+        MOV         B,A
+        ;
+        ; Reserve block in mapfile pt1: Multiply track nr with 26 * 2
+        ;
+        MVI         H,000H
+        MOV         L,B
+        DAD         H
+        PUSH        H
+        DAD         H
+        DAD         H
+        PUSH        H
+        DAD         H
+        POP         D
+        DAD         D
+        POP         D
+        DAD         D
+        DAD         H
+        ;
+        ; Reserve block in mapfile pt2: Add another 26 if on head 1
+        ;
+        LDA         d_current_track_and_head
+        ANA         A
+        JP          d_absolute_sector_nr_ready
+        LXI         D,26
+        DAD         D
+d_absolute_sector_nr_ready:
+        ;
+        ; Reserve block in mapfile pt3: Add sector nr - 1 to get map bit index
+        ;
+        LXI         D,000H
+        MOV         E,C
+        DAD         D
+        DCX         H
+        ;
+        ; Reserve block in mapfile pt4: Subtract tracks without any blocks
+        ;
+        LXI         D,-3*26
+        DAD         D
+        ;
+        ; Reserve block in mapfile pt5: Modulus index by 8 to get bit nr
+        ;
+        MOV         A,L
+        ANI         007H
+        MOV         C,A
+        ;
+        ; Reserve block in mapfile pt6: Divide index by 8 to get byte nr
+        ;
+        MOV         A,H
+        RLC
+        RLC
+        RLC
+        RLC
+        RLC
+        ANI         0E0H
+        MOV         B,A
+        MOV         A,L
+        RRC
+        RRC
+        RRC
+        ANI         01FH
+        ORA         B
+        MOV         L,A
+        MOV         A,H
+        RRC
+        RRC
+        RRC
+        ANI         01FH
+        MOV         H,A
+        ;
+        ; Reserve block in mapfile pt7: Set up pointer and bit mask
+        ;
+        LXI         D,mapfile_data_buffer
+        DAD         D
+        INR         C
+        MVI         A,080H
+d_shift_bitmask_loop:
+        DCR         C
+        JZ          d_bitmask_ready
+        RRC
+        ANI         07FH
+        JMP         d_shift_bitmask_loop
+
+d_bitmask_ready:
+        ;
+        ; Reserve block in mapfile pt8: Mark block as reserved
+        ;
+        ORA         M
+        MOV         M,A
+        POP         B
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Verify that block ref is within the bounds of the geometry of a disk
+        ;
+d_verify_block_reference:
+        ;
+        ; Check track number of block reference
+        ;
+        MOV         A,B
+        ANI         07FH
+        CPI         77
+        CMC
+        MVI         A,ERROR_35
+        RC
+        ;
+        ; Check sector number of block reference
+        ;
+        MOV         A,C
+        CPI         1
+        MVI         A,ERROR_36
+        RC
+        MOV         A,C
+        CPI         27
+        CMC
+        MVI         A,ERROR_36
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+d_directory_iterator:
+        DB          FALSE
+        DB          0
+        DW          linking_block_buffer
+        DW          dir_data_buffer
+        DW          00000H
+        DW          00000H
+        DW          0*DISK_TRACK + 0*DISK_SECTOR
+
+
+;//////////////////////////////////////
+
+d_current_track_and_head:
+        DB          000H
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -254,21 +667,12 @@ file_entry_status_byte_ptr:
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-use_default_drive:
-        ;
-        ; Set drive to :F0:
-        ;
-        XRA         A
-        STA         drive_number
-        ;
-        ; Main remap routine
-        ;
-start_remap:
+f_start_remap:
         ;
         ; Get block addresses to disk mapfile data
         ;
-        LXI         H,mapfile_name_str
-        CALL        get_file_linking_block
+        LXI         H,f_mapfile_name_str
+        CALL        f_get_file_linking_block
         RC
         LHLD        linking_block_buffer + 004H
         SHLD        disk_mapfile_block_1_ref
@@ -280,16 +684,16 @@ start_remap:
         LXI         H,mapfile_data_buffer
         MVI         A,255
         MVI         M,000H
-clear_next_byte:
+f_clear_next_byte:
         INX         H
         MVI         M,000H
         DCR         A
-        JNZ         clear_next_byte
+        JNZ         f_clear_next_byte
         ;
         ; Prepare to scan through all entries in the file directory
         ;
-        LXI         H,dirfile_name_str
-        CALL        get_file_linking_block
+        LXI         H,f_dirfile_name_str
+        CALL        f_get_file_linking_block
         RC
         LXI         D,004H
         DAD         D
@@ -299,13 +703,13 @@ clear_next_byte:
         ;
         ; Scan through directory, marking used blocks in a new mapfile
         ;
-scan_next_directory_block:
+f_scan_next_directory_block:
         ;
         ; Check if we are at the end of the directory
         ;
         LDA         dir_block_count
         ORA         A
-        JZ          remap_files_done
+        JZ          f_remap_files_done
         ;
         ; Get next data block reference from directory linking block
         ;
@@ -322,7 +726,7 @@ scan_next_directory_block:
         ;
         MOV         A,C
         ORA         B
-        JZ          remap_files_done
+        JZ          f_remap_files_done
         ;
         ; Read data block of directory, based on reference from linking block
         ;
@@ -342,13 +746,13 @@ scan_next_directory_block:
         ;
         MVI         A,8
         STA         file_entry_counter
-check_next_file:
+f_check_next_file:
         ;
         ; Check for end of directory block
         ;
         LDA         file_entry_counter
         ORA         A
-        JZ          scan_next_directory_block
+        JZ          f_scan_next_directory_block
         ;
         ; Get linking block reference of next file entry in the directory block
         ;
@@ -365,30 +769,30 @@ check_next_file:
         ; Check if file entry is an active file
         ;
         LHLD        file_entry_status_byte_ptr
-        XRA         A
-        ORA         M
-        PUSH        PSW
+        MOV         A,M
         INX         D
         DAD         D
         SHLD        file_entry_status_byte_ptr
-        POP         PSW
-        JNZ         check_next_file
+        CPI         07FH
+        JZ          f_remap_files_done
+        ANA         A
+        JNZ         f_check_next_file
         ;
         ; Verify that linking block reference of file entry is active
         ;
         MOV         A,C
         ORA         B
-        JZ          scan_next_directory_block
+        JZ          f_scan_next_directory_block
         ;
         ; Go through linking block chain of file, adding any blocks used to map
         ;
-remap_next_linking_block_of_file:
+f_remap_next_linking_block_of_file:
         ;
         ; Mark next linking block of file as used in the mapfile
         ;
-        CALL        verify_block_reference
+        CALL        f_verify_block_reference
         RC
-        CALL        mark_block_in_mapfile
+        CALL        f_mark_block_in_mapfile
         ;
         ; Load linking block, saving the reference to the next block in chain
         ;
@@ -408,15 +812,15 @@ remap_next_linking_block_of_file:
         ;
         ; Prepare to go through all data-blocks defined by linking block
         ;
-        MVI         A,62
+        MVI         A,2*31
         STA         file_linking_block_count
-check_next_data_block_ref:
+f_check_next_data_block_ref:
         ;
         ; Check for end of linking block
         ;
         LDA         file_linking_block_count
         ORA         A
-        JZ          advance_to_next_linking_block
+        JZ          f_advance_to_next_linking_block
         ;
         ; Get next data block reference from linking block
         ;
@@ -433,16 +837,16 @@ check_next_data_block_ref:
         ;
         MOV         A,C
         ORA         B
-        JZ          advance_to_next_linking_block
+        JZ          f_advance_to_next_linking_block
         ;
         ; Mark data block in mapfile
         ;
-        CALL        verify_block_reference
+        CALL        f_verify_block_reference
         RC
-        CALL        mark_block_in_mapfile
-        JMP         check_next_data_block_ref
+        CALL        f_mark_block_in_mapfile
+        JMP         f_check_next_data_block_ref
 
-advance_to_next_linking_block:
+f_advance_to_next_linking_block:
         ;
         ; Advance to next linking block in file linking-block chain
         ;
@@ -454,10 +858,10 @@ advance_to_next_linking_block:
         ;
         MOV         A,L
         ORA         H
-        JZ          check_next_file
-        JMP         remap_next_linking_block_of_file
+        JZ          f_check_next_file
+        JMP         f_remap_next_linking_block_of_file
 
-remap_files_done:
+f_remap_files_done:
         ;
         ; Write newly generated mapfile back to disk
         ;
@@ -475,13 +879,7 @@ remap_files_done:
         LDA         drive_number
         CALL        DSWRW
         RC
-        ;
-        ; Print status message
-        ;
-        LXI         D,remapping_done_str
-        LHLD        CO_FCB
-        CALL        PUT
-        RET
+        JMP         remap_complete
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -489,7 +887,7 @@ remap_files_done:
         ;
         ; Read linking block of file
         ;
-get_file_linking_block:
+f_get_file_linking_block:
         ;
         ; Get file entry of requested file
         ;
@@ -515,7 +913,7 @@ get_file_linking_block:
 
 ;//////////////////////////////////////////////////////////////////////////////
 
-mark_block_in_mapfile:
+f_mark_block_in_mapfile:
         PUSH        B
         ;
         ; Reserve block in mapfile pt1: Multiply track nr with 26
@@ -576,14 +974,14 @@ mark_block_in_mapfile:
         DAD         D
         INR         C
         MVI         A,080H
-shift_bitmask_loop:
+f_shift_bitmask_loop:
         DCR         C
-        JZ          bitmask_ready
+        JZ          f_bitmask_ready
         RRC
         ANI         07FH
-        JMP         shift_bitmask_loop
+        JMP         f_shift_bitmask_loop
 
-bitmask_ready:
+f_bitmask_ready:
         ;
         ; Reserve block in mapfile pt6: Mark block as reserved
         ;
@@ -598,7 +996,7 @@ bitmask_ready:
         ;
         ; Verify that block ref is within the bounds of the geometry of a disk
         ;
-verify_block_reference:
+f_verify_block_reference:
         ;
         ; Check track number of block reference
         ;
@@ -623,11 +1021,11 @@ verify_block_reference:
 
 ;//////////////////////////////////////////////////////////////////////////////
 
-dirfile_name_str:
+f_dirfile_name_str:
         DB          'ISIS',NULL,NULL
         DB          'DIR'
 
-mapfile_name_str:
+f_mapfile_name_str:
         DB          'ISIS',NULL,NULL
         DB          'MAP'
 
