@@ -85,6 +85,8 @@
 ;//                 -> Uses TOS start of user-RAM constant for default buffer start
 ;//                 -> Fixes the $E bug from v2.2a
 ;//
+;//             v3.0a: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -254,197 +256,6 @@ IC_WI_MOVE  EQU     13          ; Move instruction, word register and immediate 
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Data
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ORG         02000H
-stack_backup:
-        DS          2
-
-
-;//////////////////////////////////////
-
-primary_listing_dev_flag:
-        DS          1
-listing_to_console_flag:
-        DS          1
-listing_page_length:
-        DS          1
-lines_left_on_page:
-        DS          1
-listing_page_width:
-        DS          1
-page_length_preset_flag:
-        DS          1
-page_width_preset_flag:
-        DS          1
-db_verbose_listing_flag:
-        DS          1
-db_first_listing_line_flag:
-        DS          1
-
-
-;//////////////////////////////////////
-
-symbol_buffer_start_ptr:
-        DS          2
-symbol_buffer_end_ptr:
-        DS          2
-
-
-;//////////////////////////////////////
-
-source_code_line_nr_bcd:
-        DS          3
-current_addr_offset:
-        DS          2
-current_cseg_head:
-        DS          2
-current_dseg_head:
-        DS          2
-last_abs_address:
-        DS          2
-current_addr_base_type:
-        DS          1
-
-
-;//////////////////////////////////////
-
-nr_of_assigned_src_errors:
-        DS          1
-src_assigned_errors_buffer:
-        DS          161
-total_error_count:
-        DS          1
-current_error_nr:
-        DS          1
-
-
-;//////////////////////////////////////
-
-symb_table_full_flag:
-        DS          1
-no_inst_in_line_flag:
-        DS          1
-
-
-;//////////////////////////////////////
-
-page_nr_counter_bcd:
-        DS          2
-listing_line_page_nr_offset:
-        DS          2
-input_line_buffer:
-        DS          81
-listing_line_str_buffer:
-        DS          133
-listing_line_str_buffer_end:
-listing_hdr_str_buffer:
-        DS          133
-listing_hdr_str_buffer_end:
-listing_error_str_buffer:
-        DS          18
-output_file_record_data:
-        DS          80
-listing_line_title_end_ptr:
-        DS          2
-
-
-;//////////////////////////////////////
-
-current_line_bin_data_index:
-        DS          1
-record_content_len:
-        DS          1
-current_data_rec_byte_offset:
-        DS          2
-current_data_rec_base_enum:
-        DS          1
-
-
-;//////////////////////////////////////
-
-src_line_data_buffers:
-symb_name_buffer:
-        DS          7
-instr_name_buffer:
-        DS          21
-instr_first_arg_buffer:
-        DS          41
-instr_second_arg_buffer:
-        DS          41
-src_line_data_buffers_end:
-
-
-;//////////////////////////////////////
-
-instr_next_char:
-        DS          1
-listing_started_flag:
-        DS          1
-
-
-;//////////////////////////////////////
-
-current_line_bin_data:
-        DS          4
-;
-; NOTE: List index is 1:1 mapped to offset of value in current_line_bin_data
-;
-bin_data_word_type_flags:
-        DS          4
-
-current_line_bin_data_len:
-        DS          1
-current_line_bin_data_ptr:
-        DS          2
-        DS          1
-
-
-;//////////////////////////////////////
-
-instr_str_first_arg_ptr:
-        DS          2
-
-
-;//////////////////////////////////////
-
-current_symbol_addr:
-expression_value:
-        DS          2
-current_symbol_type:
-expression_flags:
-        DS          1
-
-expr_next_char:
-        DS          1
-in_byte_string_expr_flag:
-        DS          1
-parsed_expression_class:
-        DS          1
-negative_expr_part_flag:
-        DS          1
-
-expr_symb_name_buffer:
-        DS          6
-
-current_ext_symb_nr:
-        DS          2
-last_val_ext_symb_nr:
-        DS          2
-symbol_class_bitmap:
-        DS          1
-nr_of_names_per_listing_line:
-        DS          1
-symbol_candidate_ptr:
-        DS          2
-name_nr_in_line_count:
-        DS          1
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
 ;//     Signature
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
@@ -460,7 +271,7 @@ name_nr_in_line_count:
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         0B800H
+        ORG         02800H
 start:
 beginning:
         ;
@@ -6989,8 +6800,194 @@ opcode_database:
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Strings
+;//     Strings and data
 ;//
+;//////////////////////////////////////////////////////////////////////////////
+
+stack_backup:
+        DS          2
+
+
+;//////////////////////////////////////
+
+primary_listing_dev_flag:
+        DS          1
+listing_to_console_flag:
+        DS          1
+listing_page_length:
+        DS          1
+lines_left_on_page:
+        DS          1
+listing_page_width:
+        DS          1
+page_length_preset_flag:
+        DS          1
+page_width_preset_flag:
+        DS          1
+db_verbose_listing_flag:
+        DS          1
+db_first_listing_line_flag:
+        DS          1
+
+
+;//////////////////////////////////////
+
+symbol_buffer_start_ptr:
+        DS          2
+symbol_buffer_end_ptr:
+        DS          2
+
+
+;//////////////////////////////////////
+
+source_code_line_nr_bcd:
+        DS          3
+current_addr_offset:
+        DS          2
+current_cseg_head:
+        DS          2
+current_dseg_head:
+        DS          2
+last_abs_address:
+        DS          2
+current_addr_base_type:
+        DS          1
+
+
+;//////////////////////////////////////
+
+nr_of_assigned_src_errors:
+        DS          1
+src_assigned_errors_buffer:
+        DS          161
+total_error_count:
+        DS          1
+current_error_nr:
+        DS          1
+
+
+;//////////////////////////////////////
+
+symb_table_full_flag:
+        DS          1
+no_inst_in_line_flag:
+        DS          1
+
+
+;//////////////////////////////////////
+
+page_nr_counter_bcd:
+        DS          2
+listing_line_page_nr_offset:
+        DS          2
+input_line_buffer:
+        DS          81
+listing_line_str_buffer:
+        DS          133
+listing_line_str_buffer_end:
+listing_hdr_str_buffer:
+        DS          133
+listing_hdr_str_buffer_end:
+listing_error_str_buffer:
+        DS          18
+output_file_record_data:
+        DS          80
+listing_line_title_end_ptr:
+        DS          2
+
+
+;//////////////////////////////////////
+
+current_line_bin_data_index:
+        DS          1
+record_content_len:
+        DS          1
+current_data_rec_byte_offset:
+        DS          2
+current_data_rec_base_enum:
+        DS          1
+
+
+;//////////////////////////////////////
+
+src_line_data_buffers:
+symb_name_buffer:
+        DS          7
+instr_name_buffer:
+        DS          21
+instr_first_arg_buffer:
+        DS          41
+instr_second_arg_buffer:
+        DS          41
+src_line_data_buffers_end:
+
+
+;//////////////////////////////////////
+
+instr_next_char:
+        DS          1
+listing_started_flag:
+        DS          1
+
+
+;//////////////////////////////////////
+
+current_line_bin_data:
+        DS          4
+;
+; NOTE: List index is 1:1 mapped to offset of value in current_line_bin_data
+;
+bin_data_word_type_flags:
+        DS          4
+
+current_line_bin_data_len:
+        DS          1
+current_line_bin_data_ptr:
+        DS          2
+        DS          1
+
+
+;//////////////////////////////////////
+
+instr_str_first_arg_ptr:
+        DS          2
+
+
+;//////////////////////////////////////
+
+current_symbol_addr:
+expression_value:
+        DS          2
+current_symbol_type:
+expression_flags:
+        DS          1
+
+expr_next_char:
+        DS          1
+in_byte_string_expr_flag:
+        DS          1
+parsed_expression_class:
+        DS          1
+negative_expr_part_flag:
+        DS          1
+
+expr_symb_name_buffer:
+        DS          6
+
+current_ext_symb_nr:
+        DS          2
+last_val_ext_symb_nr:
+        DS          2
+symbol_class_bitmap:
+        DS          1
+nr_of_names_per_listing_line:
+        DS          1
+symbol_candidate_ptr:
+        DS          2
+name_nr_in_line_count:
+        DS          1
+
+
 ;//////////////////////////////////////////////////////////////////////////////
 
 source_file_missing_str:

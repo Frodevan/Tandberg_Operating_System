@@ -95,6 +95,8 @@
 ;//                    the page mode ASCII prompt, behaving like option A instead
 ;//                 -> Ctrl-characters are output using TOS when SO is CO, not XMON
 ;//
+;//             2.0a: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -191,11 +193,721 @@ OT_ENUM_OT  EQU     4           ; Other output
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
+;//     Signature
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+        ORG         SIGNATURE
+        DB          'MOVE',NULL,NULL
+        DB          '107'
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     Setup program
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+        ORG         02800H
+        ;
+        ; This code is run once on program start, and is later overwritten
+        ;
+start:
+        ;
+        ; Save stack pointer for breaking out of program from subroutines
+        ;
+        LXI         H,00000H
+        DAD         SP
+        SHLD        stack_pointer_backup
+        ;
+        ; Clear all program variables
+        ;
+        LXI         H,data_area_start
+        MVI         B,data_area_end - data_area_start
+clear_next_byte:
+        MVI         M,000H
+        INX         H
+        DCR         B
+        JNZ         clear_next_byte
+        ;
+        ; Get and parse command line arguments, to set up output mode flags
+        ;
+        CALL        get_console_input
+        CALL        set_operating_mode
+        ;
+        ; Check and set up for floppy zero disk-swap filecopy mode, if selected
+        ;
+        LDA         f0_diskswap_filecopy_flag
+        ORA         A
+        JZ          setup_general_mode
+        CALL        parse_diskswap_filecopy_mode_args
+        JMP         common_setup
+
+setup_general_mode:
+        ;
+        ; Check and set up for output to printer, if selected
+        ;
+        LDA         printer_paged_output_flag
+        ORA         A
+        JNZ         setup_printer_out
+        ;
+        ; Otherwise check if hexadecimal mode is activated
+        ;
+        CALL        parse_general_mode_args
+        JMP         common_setup
+
+setup_printer_out:
+        CALL        parse_printer_mode_args
+common_setup:
+        ;
+        ; Setup main buffer, remaining flags and counters
+        ;
+        CALL        setup_main_buffer
+        MVI         A,TRUE
+        STA         first_read_flag
+        XRA         A
+        STA         current_line_on_page
+        STA         char_counter
+        STA         hex_byte_counter
+        STA         line_in_paragraph_counter
+        STA         finished_flag
+        ;
+        ; Jump to main routine in low memory
+        ;
+        JMP         main
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     Subroutines for setup
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Set up buffer boundaries depending on output type
+        ;
+setup_main_buffer:
+        ;
+        ; Use small buffer if moving data to a page-based output
+        ;
+        LDA         printer_paged_output_flag
+        ORA         A
+        JNZ         use_small_buffer
+        LDA         console_paged_output_flag
+        ORA         A
+        JZ          use_big_buffer
+use_small_buffer:
+        ;
+        ; Only reserve 1000 bytes for the main buffer
+        ;
+        LHLD        RAMST
+        SHLD        data_buffer_ptr
+        LXI         H,1000
+        SHLD        data_buffer_size
+        RET
+
+use_big_buffer:
+        ;
+        ; Find start of user-memory to use as buffer address
+        ;
+        LHLD        RAMST
+        SHLD        data_buffer_ptr
+        ;
+        ; Find size by subtracting buffer start from start of TOS buffers
+        ;
+        MOV         A,H
+        CMA
+        INR         A
+        MOV         B,A
+        MVI         C,000H
+        LHLD        BUFLIM
+        DAD         B
+        SHLD        data_buffer_size
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Get one line of input from console, or an empty line if none
+        ;
+get_console_input:
+        ;
+        ; Reset local input buffer
+        ;
+        LXI         H,console_input_buffer
+        MVI         M,CR
+        ;
+        ; Check CI if being a buffered input type file
+        ;
+        LHLD        CI_FCB
+        MOV         A,M
+        CPI         4
+        RNZ
+        ;
+        ; Peek at the next char of CI to see if there's pending data
+        ;
+        INX         H
+        INX         H
+        MOV         C,M             ; CI_FCB + FCB_BUFIDX
+        INX         H
+        MOV         B,M
+        INX         H
+        INX         H
+        INX         H
+        MOV         E,M             ; CI_FCB + FCB_BUFPTR
+        INX         H
+        MOV         D,M
+        XCHG
+        DAD         B
+        MOV         A,M
+        CPI         LF
+        RZ
+        ;
+        ; Get input data
+        ;
+        LXI         D,console_input_buffer
+        LHLD        CI_FCB
+        CALL        GET
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Find input output device types and set up most related flags
+        ;
+set_operating_mode:
+        ;
+        ; Check if SI is assigned, set FCB to binary mode if so
+        ;
+        LHLD        SI_FCB
+        MOV         A,H
+        ORA         L
+        JZ          si_check_done
+        CALL        set_fcb_to_binary
+        MVI         A,TRUE
+si_check_done:
+        STA         si_assigned_flag
+        ;
+        ; Initialize custom EOF flag to FALSE
+        ;
+        XRA         A
+        STA         custom_eof_flag
+        ;
+        ; Compare if CI and SI is the same
+        ;
+        LHLD        SI_FCB
+        XCHG
+        LHLD        CI_FCB
+        MOV         A,H
+        CMP         D
+        JNZ         separate_console_input
+        MOV         A,L
+        CMP         E
+        JNZ         separate_console_input
+console_as_input:
+        ;
+        ; Set default EOF character and interactive mode
+        ;
+        MVI         A,ETX
+        STA         custom_eof_flag
+        STA         custom_eof
+        STA         console_input_mode_flag
+        JMP         parse_eof_from_args
+
+separate_console_input:
+        ;
+        ; Check if SI is a polling-driven device
+        ;
+        LHLD        SI_FCB
+        MOV         A,M
+        CPI         2
+        JNZ         get_output_type
+        ;
+        ; If so, check if it is TTI. Other cases needs EOF char specified
+        ;
+        INX         H
+        INX         H
+        MOV         A,M
+        CPI         TTI
+        JNZ         parse_eof_from_args
+        ;
+        ; Set console-in related flags
+        ;
+        MVI         A,TRUE
+        STA         echo_input_mode_flag
+        JMP         console_as_input
+
+
+;//////////////////////////////////////
+
+parse_eof_from_args:
+        ;
+        ; Scan through the whole of the input args buffer for the EOF arg
+        ;
+        LXI         D,console_input_buffer
+scan_for_eof_arg:
+        ;
+        ; Check for end of line
+        ;
+        LXI         H,eof_arg_str
+        LDAX        D
+        CPI         CR
+        JZ          get_output_type
+        ;
+        ; Convert char to uppercase
+        ;
+        CPI         'a'-1
+        JC          eof_arg_scan_char_is_uppercase
+        SUI         'a' - 'A'
+eof_arg_scan_char_is_uppercase:
+        ;
+        ; Check if first char in EOF arg string is found, else keep scanning
+        ;
+        CMP         M
+        JZ          parse_eof_flag
+        INX         D
+        JMP         scan_for_eof_arg
+
+parse_eof_flag:
+        ;
+        ; Save pointer to potential EOF argument
+        ;
+        XCHG
+        SHLD        eof_arg_ptr
+        XCHG
+        ;
+        ; Compare with arg string to verify if this truly is the right argument
+        ;
+check_next_eof_arg_char:
+        INX         H
+        INX         D
+        MOV         A,M
+        ORA         A
+        JZ          eof_arg_found
+        LDAX        D
+        CPI         'a'-1
+        JC          eof_arg_check_char_is_uppercase
+        SUI         'a' - 'A'
+eof_arg_check_char_is_uppercase:
+        CMP         M
+        JNZ         scan_for_eof_arg
+        JMP         check_next_eof_arg_char
+
+eof_arg_found:
+        ;
+        ; Convert EOF number from ASCII arg to binary and save if successfull
+        ;
+        XCHG
+        CALL        EDHB
+        JNC         eof_arg_parsed
+        MVI         A,ERROR_0F
+        STC
+        JMP         cleanup_and_quit
+
+eof_arg_parsed:
+        STA         custom_eof
+        MVI         A,TRUE
+        STA         custom_eof_flag
+        ;
+        ; Cut parsed  (6 chars long) EOF argument out of the args string
+        ;
+        LHLD        eof_arg_ptr
+        LXI         D,6
+        XCHG
+        DAD         D
+move_next_args_char:
+        MOV         A,M
+        STAX        D
+        CPI         CR
+        JZ          get_output_type
+        INX         H
+        INX         D
+        JMP         move_next_args_char
+
+
+;//////////////////////////////////////
+
+        ;
+        ; Determine if output file type is one out of several relevant ones
+        ;
+get_output_type:
+        ;
+        ; Check if SO has been assigned
+        ;
+        LHLD        SO_FCB
+        MOV         A,H
+        ORA         L
+        JNZ         output_file_set
+        ;
+        ; If not, try SL and eventually use CO as a last resort
+        ;
+        LHLD        SL_FCB
+        MOV         A,H
+        ORA         L
+        JNZ         output_file_selected
+        LHLD        CO_FCB
+output_file_selected:
+        ;
+        ; Reassign selected file as SO
+        ;
+        SHLD        SO_FCB
+        LXI         H,00000H
+        SHLD        SL_FCB
+output_file_set:
+        ;
+        ; Check output file type for block device and floppy disk drive 0
+        ;
+        LHLD        SO_FCB
+        MOV         A,M
+        CPI         5
+        JNZ         console_output_check
+        LXI         B,FCB_DEVTYP
+        DAD         B
+        MOV         A,M
+        INX         H
+        ORA         M               ; SO_FCB + FCB_DRVNR
+        JNZ         other_output_device
+        MVI         A,OT_ENUM_F0
+        STA         so_file_type
+        JMP         set_mode_flags
+
+        ;
+        ; Check if output device is to the console
+        ;
+console_output_check:
+        XCHG
+        LHLD        CO_FCB
+        MOV         A,D
+        CMP         H
+        JNZ         printer_output_check
+        MOV         A,E
+        CMP         L
+        JNZ         printer_output_check
+        MVI         A,OT_ENUM_CO
+        STA         so_file_type
+        JMP         set_mode_flags
+
+        ;
+        ; Check if output device is to the printer
+        ;
+printer_output_check:
+        ;
+        ; Printer should be polling device type and use PRNT as output routine
+        ;
+        LDAX        D
+        CPI         2
+        JNZ         other_output_device
+        LXI         H,004H
+        DAD         D
+        MOV         A,M
+        CPI         PRNT
+        JNZ         other_output_device
+        MVI         A,OT_ENUM_LP
+        STA         so_file_type
+        JMP         set_mode_flags
+
+        ;
+        ; Set other file type (block devices on other drives and anything else)
+        ;
+other_output_device:
+        MVI         A,OT_ENUM_OT
+        STA         so_file_type
+
+
+;//////////////////////////////////////
+
+        ;
+        ; Set up flags based on input/output device type combination
+        ;
+set_mode_flags:
+        ;
+        ; Floppy diskswap filecopy mode is chosen by using :F0: and omitting SI
+        ;
+        LDA         si_assigned_flag
+        ORA         A
+        JNZ         check_co_page_mode
+        LDA         so_file_type
+        CPI         OT_ENUM_F0
+        JNZ         input_file_required_error
+        STA         f0_diskswap_filecopy_flag
+        RET
+
+check_co_page_mode:
+        ;
+        ; Fullpage consol output is chosen by assigning SO to the same as CO
+        ;
+        LDA         so_file_type
+        CPI         OT_ENUM_CO
+        JNZ         check_lp_page_mode
+        STA         console_paged_output_flag
+        RET
+
+check_lp_page_mode:
+        ;
+        ; Paged printer output is chosen by assigning SO to :LP:
+        ;
+        CPI         OT_ENUM_LP
+        RNZ
+        STA         printer_paged_output_flag
+        RET
+
+input_file_required_error:
+        MVI         A,ERROR_19
+        STC
+        JMP         cleanup_and_quit
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Parse command line arguments for diskswap filecopy mode
+        ;
+parse_diskswap_filecopy_mode_args:
+        ;
+        ; Check if an output filename has been given in the command line args
+        ;
+        LXI         H,console_input_buffer
+        MOV         A,M
+        ORA         A
+        JZ          prompt_for_input_file
+        ;
+        ; Prepare FCB for and input-file for reading
+        ;
+        MVI         A,0
+        CALL        PHYSINT
+        JC          cleanup_and_quit
+        SHLD        SI_FCB
+        CALL        set_fcb_to_binary
+        RET
+
+        ;
+        ; Prompt for user to type an input-file name
+        ;
+prompt_for_input_file:
+        LXI         D,input_file_prompt_str
+        LHLD        CO_FCB
+        CALL        PUTSTR
+        JC          cleanup_and_quit
+        LXI         D,console_input_buffer
+        LHLD        CI_FCB
+        CALL        GET
+        JC          cleanup_and_quit
+        JMP         parse_diskswap_filecopy_mode_args
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Set a FCB and any linked FCBs into binary read mode
+        ;
+set_fcb_to_binary:
+        ;
+        ; Add null-pointer to bottom of stack of pending branches, as a marker
+        ;
+        LXI         D,00000H
+        PUSH        D
+set_fcb_branch_to_binary:
+        ;
+        ; Check if "node" of current branch is a double FCB
+        ;
+        MOV         A,M
+        CPI         6
+        JNZ         is_single_fcb
+        ;
+        ; Set read mode to binary for double FCB itself
+        ;
+        INX         H
+        MOV         A,M
+        ORI         FM_BINARY
+        MOV         M,A
+        ;
+        ; Save pointer to linked FCB "branch" nr 1 onto stack for later
+        ;
+        INX         H
+        MOV         E,M
+        INX         H
+        MOV         D,M
+        PUSH        D
+        ;
+        ; Get pointer to linked FCB "branch" nr 2 and continue from there
+        ;
+        INX         H
+        MOV         E,M
+        INX         H
+        MOV         D,M
+        XCHG
+        JMP         set_fcb_branch_to_binary
+
+is_single_fcb:
+        ;
+        ; Set "leaf" single FCB to binary read mode
+        ;
+        INX         H
+        MOV         A,M
+        ORI         FM_BINARY
+        MOV         M,A
+        ;
+        ; Recover pointer to next FCB "branch" and continue if not empty-marker
+        ;
+        POP         H
+        MOV         A,H
+        ORA         L
+        JNZ         set_fcb_branch_to_binary
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Parse command line arguments for normal move data mode
+        ;
+parse_general_mode_args:
+        ;
+        ; Check if ASCII Hexadecimal switch is provided in the arguments
+        ;
+        LDA         console_input_buffer
+        CPI         'H'
+        JZ          general_mode_hex_arg_found
+        CPI         'h'
+        RNZ
+general_mode_hex_arg_found:
+        MVI         A,TRUE
+        STA         hex_output_mode_flag
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Parse command line arguments for printer page output mode
+        ;
+parse_printer_mode_args:
+        ;
+        ; Reset to default page length (no pages)
+        ;
+        XRA         A
+        STA         lines_text_per_page
+parse_printer_mode_arg_str:
+        ;
+        ; Reset pointer, number-found flag and parsed number (lines per page)
+        ;
+        LXI         D,console_input_buffer
+        MVI         C,FALSE
+        LXI         H,00000H
+printer_args_parse_next_char:
+        ;
+        ; Get next char and check for end of args
+        ;
+        LDAX        D
+        INX         D
+        CPI         CR
+        JZ          printer_args_end
+        ;
+        ; Check if ASCII Hexadecimal switch is provided in the arguments
+        ;
+        CPI         'H'
+        JZ          printer_mode_hex_arg_found
+        CPI         'h'
+        JNZ         printer_args_not_hex_arg
+printer_mode_hex_arg_found:
+        MVI         A,TRUE
+        STA         hex_output_mode_flag
+        JMP         printer_args_parse_next_char
+
+printer_args_not_hex_arg:
+        ;
+        ; Check if abort has been entered at the prompt
+        ;
+        CPI         'Q'
+        JZ          cleanup_and_quit
+        CPI         'q'
+        JZ          cleanup_and_quit
+        ;
+        ; Check if a digit of the number is encountered
+        ;
+        CPI         '0'
+        JC          printer_args_parse_next_char
+        CPI         '9'+1
+        JNC         printer_args_parse_next_char
+        ;
+        ; Set number-found flag and get BCD from ASCII digit
+        ;
+        MVI         C,TRUE
+        SUI         '0'
+        ;
+        ; Multiply already parsed section of number by 10
+        ;
+        PUSH        H
+        POP         B
+        DAD         H
+        DAD         H
+        DAD         B
+        DAD         H
+        ;
+        ; Add value of new digit to parsed number
+        ;
+        ADD         L
+        MOV         L,A
+        MOV         A,H
+        ACI         0
+        MOV         H,A
+        JMP         printer_args_parse_next_char
+
+printer_args_end:
+        ;
+        ; Check if no paging is implicitly selected (no length arg provided)
+        ;
+        MOV         A,C
+        ORA         A
+        RZ
+        ;
+        ; Check that page length argument is below 256 lines
+        ;
+        MOV         A,H
+        ORA         A
+        JNZ         prompt_for_page_length
+        ;
+        ; Check if no paging has been explicitly selected (length = 0 lines)
+        ;
+        MOV         A,L
+        ORA         A
+        JZ          valid_page_length
+        ;
+        ; Check that page length is between 24 and 128 lines
+        ;
+        ANI         080H
+        JNZ         prompt_for_page_length
+        MOV         A,L
+        CPI         24
+        JC          prompt_for_page_length
+        SUI         8
+valid_page_length:
+        STA         lines_text_per_page
+        RET
+
+        ;
+        ; Prompt for user to type a page-length
+        ;
+prompt_for_page_length:
+        LXI         D,page_ength_prompt_str
+        LHLD        CO_FCB
+        CALL        PUTSTR
+        JC          cleanup_and_quit
+        LXI         D,console_input_buffer
+        LHLD        CI_FCB
+        CALL        GET
+        JC          cleanup_and_quit
+        JMP         parse_printer_mode_arg_str
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
 ;//     Main program
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         02000H
 main:
         ;
         ; Fill buffer with data from input file
@@ -1127,714 +1839,3 @@ input_file_prompt_str:
         DB          'Input file: ',CR
 page_ength_prompt_str:
         DB          'Page length: ',CR
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Signature
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ORG         SIGNATURE
-        DB          'MOVE',NULL,NULL
-        DB          '107'
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Setup program
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ORG         0C000H
-        ;
-        ; This code is run once on program start, and is later overwritten
-        ;
-start:
-        ;
-        ; Save stack pointer for breaking out of program from subroutines
-        ;
-        LXI         H,00000H
-        DAD         SP
-        SHLD        stack_pointer_backup
-        ;
-        ; Clear all program variables
-        ;
-        LXI         H,data_area_start
-        MVI         B,data_area_end - data_area_start
-clear_next_byte:
-        MVI         M,000H
-        INX         H
-        DCR         B
-        JNZ         clear_next_byte
-        ;
-        ; Get and parse command line arguments, to set up output mode flags
-        ;
-        CALL        get_console_input
-        CALL        set_operating_mode
-        ;
-        ; Check and set up for floppy zero disk-swap filecopy mode, if selected
-        ;
-        LDA         f0_diskswap_filecopy_flag
-        ORA         A
-        JZ          setup_general_mode
-        CALL        parse_diskswap_filecopy_mode_args
-        JMP         common_setup
-
-setup_general_mode:
-        ;
-        ; Check and set up for output to printer, if selected
-        ;
-        LDA         printer_paged_output_flag
-        ORA         A
-        JNZ         setup_printer_out
-        ;
-        ; Otherwise check if hexadecimal mode is activated
-        ;
-        CALL        parse_general_mode_args
-        JMP         common_setup
-
-setup_printer_out:
-        CALL        parse_printer_mode_args
-common_setup:
-        ;
-        ; Setup main buffer, remaining flags and counters
-        ;
-        CALL        setup_main_buffer
-        MVI         A,TRUE
-        STA         first_read_flag
-        XRA         A
-        STA         current_line_on_page
-        STA         char_counter
-        STA         hex_byte_counter
-        STA         line_in_paragraph_counter
-        STA         finished_flag
-        ;
-        ; Jump to main routine in low memory
-        ;
-        JMP         main
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Subroutines for setup
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Set up buffer boundaries depending on output type
-        ;
-setup_main_buffer:
-        ;
-        ; Use small buffer if moving data to a page-based output
-        ;
-        LDA         printer_paged_output_flag
-        ORA         A
-        JNZ         use_small_buffer
-        LDA         console_paged_output_flag
-        ORA         A
-        JZ          use_big_buffer
-use_small_buffer:
-        ;
-        ; Only reserve 1000 bytes for the main buffer
-        ;
-        LHLD        RAMST
-        SHLD        data_buffer_ptr
-        LXI         H,1000
-        SHLD        data_buffer_size
-        RET
-
-use_big_buffer:
-        ;
-        ; Find start of user-memory to use as buffer address
-        ;
-        LHLD        RAMST
-        SHLD        data_buffer_ptr
-        ;
-        ; Find size by subtracting buffer start from start of TOS buffers
-        ;
-        MOV         A,H
-        CMA
-        INR         A
-        MOV         B,A
-        MVI         C,000H
-        LHLD        BUFLIM
-        DAD         B
-        SHLD        data_buffer_size
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Get one line of input from console, or an empty line if none
-        ;
-get_console_input:
-        ;
-        ; Reset local input buffer
-        ;
-        LXI         H,console_input_buffer
-        MVI         M,CR
-        ;
-        ; Check CI if being a buffered input type file
-        ;
-        LHLD        CI_FCB
-        MOV         A,M
-        CPI         4
-        RNZ
-        ;
-        ; Peek at the next char of CI to see if there's pending data
-        ;
-        INX         H
-        INX         H
-        MOV         C,M             ; CI_FCB + FCB_BUFIDX
-        INX         H
-        MOV         B,M
-        INX         H
-        INX         H
-        INX         H
-        MOV         E,M             ; CI_FCB + FCB_BUFPTR
-        INX         H
-        MOV         D,M
-        XCHG
-        DAD         B
-        MOV         A,M
-        CPI         LF
-        RZ
-        ;
-        ; Get input data
-        ;
-        LXI         D,console_input_buffer
-        LHLD        CI_FCB
-        CALL        GET
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Find input output device types and set up most related flags
-        ;
-set_operating_mode:
-        ;
-        ; Check if SI is assigned, set FCB to binary mode if so
-        ;
-        LHLD        SI_FCB
-        MOV         A,H
-        ORA         L
-        JZ          si_check_done
-        CALL        set_fcb_to_binary
-        MVI         A,TRUE
-si_check_done:
-        STA         si_assigned_flag
-        ;
-        ; Initialize custom EOF flag to FALSE
-        ;
-        XRA         A
-        STA         custom_eof_flag
-        ;
-        ; Compare if CI and SI is the same
-        ;
-        LHLD        SI_FCB
-        XCHG
-        LHLD        CI_FCB
-        MOV         A,H
-        CMP         D
-        JNZ         separate_console_input
-        MOV         A,L
-        CMP         E
-        JNZ         separate_console_input
-console_as_input:
-        ;
-        ; Set default EOF character and interactive mode
-        ;
-        MVI         A,ETX
-        STA         custom_eof_flag
-        STA         custom_eof
-        STA         console_input_mode_flag
-        JMP         parse_eof_from_args
-
-separate_console_input:
-        ;
-        ; Check if SI is a polling-driven device
-        ;
-        LHLD        SI_FCB
-        MOV         A,M
-        CPI         2
-        JNZ         get_output_type
-        ;
-        ; If so, check if it is TTI. Other cases needs EOF char specified
-        ;
-        INX         H
-        INX         H
-        MOV         A,M
-        CPI         TTI
-        JNZ         parse_eof_from_args
-        ;
-        ; Set console-in related flags
-        ;
-        MVI         A,TRUE
-        STA         echo_input_mode_flag
-        JMP         console_as_input
-
-
-;//////////////////////////////////////
-
-parse_eof_from_args:
-        ;
-        ; Scan through the whole of the input args buffer for the EOF arg
-        ;
-        LXI         D,console_input_buffer
-scan_for_eof_arg:
-        ;
-        ; Check for end of line
-        ;
-        LXI         H,eof_arg_str
-        LDAX        D
-        CPI         CR
-        JZ          get_output_type
-        ;
-        ; Convert char to uppercase
-        ;
-        CPI         'a'-1
-        JC          eof_arg_scan_char_is_uppercase
-        SUI         'a' - 'A'
-eof_arg_scan_char_is_uppercase:
-        ;
-        ; Check if first char in EOF arg string is found, else keep scanning
-        ;
-        CMP         M
-        JZ          parse_eof_flag
-        INX         D
-        JMP         scan_for_eof_arg
-
-parse_eof_flag:
-        ;
-        ; Save pointer to potential EOF argument
-        ;
-        XCHG
-        SHLD        eof_arg_ptr
-        XCHG
-        ;
-        ; Compare with arg string to verify if this truly is the right argument
-        ;
-check_next_eof_arg_char:
-        INX         H
-        INX         D
-        MOV         A,M
-        ORA         A
-        JZ          eof_arg_found
-        LDAX        D
-        CPI         'a'-1
-        JC          eof_arg_check_char_is_uppercase
-        SUI         'a' - 'A'
-eof_arg_check_char_is_uppercase:
-        CMP         M
-        JNZ         scan_for_eof_arg
-        JMP         check_next_eof_arg_char
-
-eof_arg_found:
-        ;
-        ; Convert EOF number from ASCII arg to binary and save if successfull
-        ;
-        XCHG
-        CALL        EDHB
-        JNC         eof_arg_parsed
-        MVI         A,ERROR_0F
-        STC
-        JMP         cleanup_and_quit
-
-eof_arg_parsed:
-        STA         custom_eof
-        MVI         A,TRUE
-        STA         custom_eof_flag
-        ;
-        ; Cut parsed  (6 chars long) EOF argument out of the args string
-        ;
-        LHLD        eof_arg_ptr
-        LXI         D,6
-        XCHG
-        DAD         D
-move_next_args_char:
-        MOV         A,M
-        STAX        D
-        CPI         CR
-        JZ          get_output_type
-        INX         H
-        INX         D
-        JMP         move_next_args_char
-
-
-;//////////////////////////////////////
-
-        ;
-        ; Determine if output file type is one out of several relevant ones
-        ;
-get_output_type:
-        ;
-        ; Check if SO has been assigned
-        ;
-        LHLD        SO_FCB
-        MOV         A,H
-        ORA         L
-        JNZ         output_file_set
-        ;
-        ; If not, try SL and eventually use CO as a last resort
-        ;
-        LHLD        SL_FCB
-        MOV         A,H
-        ORA         L
-        JNZ         output_file_selected
-        LHLD        CO_FCB
-output_file_selected:
-        ;
-        ; Reassign selected file as SO
-        ;
-        SHLD        SO_FCB
-        LXI         H,00000H
-        SHLD        SL_FCB
-output_file_set:
-        ;
-        ; Check output file type for block device and floppy disk drive 0
-        ;
-        LHLD        SO_FCB
-        MOV         A,M
-        CPI         5
-        JNZ         console_output_check
-        LXI         B,FCB_DEVTYP
-        DAD         B
-        MOV         A,M
-        INX         H
-        ORA         M               ; SO_FCB + FCB_DRVNR
-        JNZ         other_output_device
-        MVI         A,OT_ENUM_F0
-        STA         so_file_type
-        JMP         set_mode_flags
-
-        ;
-        ; Check if output device is to the console
-        ;
-console_output_check:
-        XCHG
-        LHLD        CO_FCB
-        MOV         A,D
-        CMP         H
-        JNZ         printer_output_check
-        MOV         A,E
-        CMP         L
-        JNZ         printer_output_check
-        MVI         A,OT_ENUM_CO
-        STA         so_file_type
-        JMP         set_mode_flags
-
-        ;
-        ; Check if output device is to the printer
-        ;
-printer_output_check:
-        ;
-        ; Printer should be polling device type and use PRNT as output routine
-        ;
-        LDAX        D
-        CPI         2
-        JNZ         other_output_device
-        LXI         H,004H
-        DAD         D
-        MOV         A,M
-        CPI         PRNT
-        JNZ         other_output_device
-        MVI         A,OT_ENUM_LP
-        STA         so_file_type
-        JMP         set_mode_flags
-
-        ;
-        ; Set other file type (block devices on other drives and anything else)
-        ;
-other_output_device:
-        MVI         A,OT_ENUM_OT
-        STA         so_file_type
-
-
-;//////////////////////////////////////
-
-        ;
-        ; Set up flags based on input/output device type combination
-        ;
-set_mode_flags:
-        ;
-        ; Floppy diskswap filecopy mode is chosen by using :F0: and omitting SI
-        ;
-        LDA         si_assigned_flag
-        ORA         A
-        JNZ         check_co_page_mode
-        LDA         so_file_type
-        CPI         OT_ENUM_F0
-        JNZ         input_file_required_error
-        STA         f0_diskswap_filecopy_flag
-        RET
-
-check_co_page_mode:
-        ;
-        ; Fullpage consol output is chosen by assigning SO to the same as CO
-        ;
-        LDA         so_file_type
-        CPI         OT_ENUM_CO
-        JNZ         check_lp_page_mode
-        STA         console_paged_output_flag
-        RET
-
-check_lp_page_mode:
-        ;
-        ; Paged printer output is chosen by assigning SO to :LP:
-        ;
-        CPI         OT_ENUM_LP
-        RNZ
-        STA         printer_paged_output_flag
-        RET
-
-input_file_required_error:
-        MVI         A,ERROR_19
-        STC
-        JMP         cleanup_and_quit
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Parse command line arguments for diskswap filecopy mode
-        ;
-parse_diskswap_filecopy_mode_args:
-        ;
-        ; Check if an output filename has been given in the command line args
-        ;
-        LXI         H,console_input_buffer
-        MOV         A,M
-        ORA         A
-        JZ          prompt_for_input_file
-        ;
-        ; Prepare FCB for and input-file for reading
-        ;
-        MVI         A,0
-        CALL        PHYSINT
-        JC          cleanup_and_quit
-        SHLD        SI_FCB
-        CALL        set_fcb_to_binary
-        RET
-
-        ;
-        ; Prompt for user to type an input-file name
-        ;
-prompt_for_input_file:
-        LXI         D,input_file_prompt_str
-        LHLD        CO_FCB
-        CALL        PUTSTR
-        JC          cleanup_and_quit
-        LXI         D,console_input_buffer
-        LHLD        CI_FCB
-        CALL        GET
-        JC          cleanup_and_quit
-        JMP         parse_diskswap_filecopy_mode_args
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Set a FCB and any linked FCBs into binary read mode
-        ;
-set_fcb_to_binary:
-        ;
-        ; Add null-pointer to bottom of stack of pending branches, as a marker
-        ;
-        LXI         D,00000H
-        PUSH        D
-set_fcb_branch_to_binary:
-        ;
-        ; Check if "node" of current branch is a double FCB
-        ;
-        MOV         A,M
-        CPI         6
-        JNZ         is_single_fcb
-        ;
-        ; Set read mode to binary for double FCB itself
-        ;
-        INX         H
-        MOV         A,M
-        ORI         FM_BINARY
-        MOV         M,A
-        ;
-        ; Save pointer to linked FCB "branch" nr 1 onto stack for later
-        ;
-        INX         H
-        MOV         E,M
-        INX         H
-        MOV         D,M
-        PUSH        D
-        ;
-        ; Get pointer to linked FCB "branch" nr 2 and continue from there
-        ;
-        INX         H
-        MOV         E,M
-        INX         H
-        MOV         D,M
-        XCHG
-        JMP         set_fcb_branch_to_binary
-
-is_single_fcb:
-        ;
-        ; Set "leaf" single FCB to binary read mode
-        ;
-        INX         H
-        MOV         A,M
-        ORI         FM_BINARY
-        MOV         M,A
-        ;
-        ; Recover pointer to next FCB "branch" and continue if not empty-marker
-        ;
-        POP         H
-        MOV         A,H
-        ORA         L
-        JNZ         set_fcb_branch_to_binary
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Parse command line arguments for normal move data mode
-        ;
-parse_general_mode_args:
-        ;
-        ; Check if ASCII Hexadecimal switch is provided in the arguments
-        ;
-        LDA         console_input_buffer
-        CPI         'H'
-        JZ          general_mode_hex_arg_found
-        CPI         'h'
-        RNZ
-general_mode_hex_arg_found:
-        MVI         A,TRUE
-        STA         hex_output_mode_flag
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Parse command line arguments for printer page output mode
-        ;
-parse_printer_mode_args:
-        ;
-        ; Reset to default page length (no pages)
-        ;
-        XRA         A
-        STA         lines_text_per_page
-parse_printer_mode_arg_str:
-        ;
-        ; Reset pointer, number-found flag and parsed number (lines per page)
-        ;
-        LXI         D,console_input_buffer
-        MVI         C,FALSE
-        LXI         H,00000H
-printer_args_parse_next_char:
-        ;
-        ; Get next char and check for end of args
-        ;
-        LDAX        D
-        INX         D
-        CPI         CR
-        JZ          printer_args_end
-        ;
-        ; Check if ASCII Hexadecimal switch is provided in the arguments
-        ;
-        CPI         'H'
-        JZ          printer_mode_hex_arg_found
-        CPI         'h'
-        JNZ         printer_args_not_hex_arg
-printer_mode_hex_arg_found:
-        MVI         A,TRUE
-        STA         hex_output_mode_flag
-        JMP         printer_args_parse_next_char
-
-printer_args_not_hex_arg:
-        ;
-        ; Check if abort has been entered at the prompt
-        ;
-        CPI         'Q'
-        JZ          cleanup_and_quit
-        CPI         'q'
-        JZ          cleanup_and_quit
-        ;
-        ; Check if a digit of the number is encountered
-        ;
-        CPI         '0'
-        JC          printer_args_parse_next_char
-        CPI         '9'+1
-        JNC         printer_args_parse_next_char
-        ;
-        ; Set number-found flag and get BCD from ASCII digit
-        ;
-        MVI         C,TRUE
-        SUI         '0'
-        ;
-        ; Multiply already parsed section of number by 10
-        ;
-        PUSH        H
-        POP         B
-        DAD         H
-        DAD         H
-        DAD         B
-        DAD         H
-        ;
-        ; Add value of new digit to parsed number
-        ;
-        ADD         L
-        MOV         L,A
-        MOV         A,H
-        ACI         0
-        MOV         H,A
-        JMP         printer_args_parse_next_char
-
-printer_args_end:
-        ;
-        ; Check if no paging is implicitly selected (no length arg provided)
-        ;
-        MOV         A,C
-        ORA         A
-        RZ
-        ;
-        ; Check that page length argument is below 256 lines
-        ;
-        MOV         A,H
-        ORA         A
-        JNZ         prompt_for_page_length
-        ;
-        ; Check if no paging has been explicitly selected (length = 0 lines)
-        ;
-        MOV         A,L
-        ORA         A
-        JZ          valid_page_length
-        ;
-        ; Check that page length is between 24 and 128 lines
-        ;
-        ANI         080H
-        JNZ         prompt_for_page_length
-        MOV         A,L
-        CPI         24
-        JC          prompt_for_page_length
-        SUI         8
-valid_page_length:
-        STA         lines_text_per_page
-        RET
-
-        ;
-        ; Prompt for user to type a page-length
-        ;
-prompt_for_page_length:
-        LXI         D,page_ength_prompt_str
-        LHLD        CO_FCB
-        CALL        PUTSTR
-        JC          cleanup_and_quit
-        LXI         D,console_input_buffer
-        LHLD        CI_FCB
-        CALL        GET
-        JC          cleanup_and_quit
-        JMP         parse_printer_mode_arg_str

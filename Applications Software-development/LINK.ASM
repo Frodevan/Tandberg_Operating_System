@@ -153,6 +153,8 @@
 ;//                 -> Uses CO standard file for string output to console, instead
 ;//                    of XMON calls directly
 ;//
+;//             2.0: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -233,119 +235,6 @@ FM_BINARY   EQU     004H        ; Binary flag
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Data
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ORG         02000H
-file_data_buffer:
-        DS          128
-file_linking_buffer:
-        DS          128
-
-command_str:
-        DS          80
-output_line_buffer:
-        DS          132 + 1
-output_bin_data_buffer_start_addr:
-        DS          2
-output_bin_data_block_length:
-        DS          2
-next_byte_in_block_abs_addr:
-        DS          2
-current_record_length:
-        DS          1
-current_record_data_abs_addr:
-        DS          2
-current_start_addr:
-        DS          2
-current_external_ref_offset:
-        DS          2
-current_operation_str:
-        DS          15
-label_input_buffer:
-        DS          7
-command_str_data_ptr:
-        DS          2
-sp_backup:
-        DS          2
-force_user_input_next_flag:
-        DS          1
-batch_file_flag:
-        DS          1
-lines_per_page:
-        DS          1
-remaining_lines_on_page:
-        DS          1
-object_file_list_start_ptr:
-        DS          2
-label_list_start_ptr:
-        DS          2
-xref_fault_severity:
-        DS          1
-cseg_addr:
-        DS          2
-obj_file_cseg_length:
-        DS          2
-dseg_addr:
-        DS          2
-obj_file_dseg_length:
-        DS          2
-disable_separate_dseg_flag:
-        DS          1
-objectfile_entry_nr:
-        DS          1
-current_label_tag:
-        DS          1
-current_label_abs_addr:
-        DS          2
-object_file_list_current_entry_ptr:
-        DS          2
-current_ext_labels_list_start_addr:
-        DS          2
-external_label_counter:
-        DS          2
-max_external_label_count:
-        DS          2
-start_addr_set_flag:
-        DS          1
-
-;
-;   Object-file list entry:
-;
-;       DS  1   Drive type (+ bit 7 set)
-;       DS  1   Drive number
-;       DS  9   Filename
-;       DS  2   CSEG address
-;       DS  2   CSEG length
-;       DS  2   DSEG address
-;       DS  2   DSEG length
-;
-
-;
-;   Label list entry:
-;
-;       DS  6   Label name
-;       DS  2   Absolute address of label
-;       DS  8   List of tags for label (obj-file nr, + bit 7 set if external ref.)
-;
-;       Note: Object-file number in a tag is 1-indexed
-;
-;       Note: Tags are only used for verifying dependencies and reference overview-
-;             printouts, so if any list of tags overflows, the only side-effect is
-;             that the printed list of cross-references will be missing some object
-;             file names for the labels in question.
-;
-
-;
-;   External labels list entry:
-;
-;       DS  6   Label name
-;
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
 ;//     Signature
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
@@ -361,7 +250,7 @@ start_addr_set_flag:
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         0C000H
+        ORG         02800H
 program_origo:
 start:
         ;
@@ -3520,7 +3409,7 @@ clear_current_operation_str:
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     File control blocks
+;//     Strings and data
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
@@ -3545,9 +3434,113 @@ SRC_FILE_FCB:
 
 
 ;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Strings
-;//
+
+file_data_buffer:
+        DS          128
+file_linking_buffer:
+        DS          128
+
+command_str:
+        DS          80
+output_line_buffer:
+        DS          132 + 1
+output_bin_data_buffer_start_addr:
+        DS          2
+output_bin_data_block_length:
+        DS          2
+next_byte_in_block_abs_addr:
+        DS          2
+current_record_length:
+        DS          1
+current_record_data_abs_addr:
+        DS          2
+current_start_addr:
+        DS          2
+current_external_ref_offset:
+        DS          2
+current_operation_str:
+        DS          15
+label_input_buffer:
+        DS          7
+command_str_data_ptr:
+        DS          2
+sp_backup:
+        DS          2
+force_user_input_next_flag:
+        DS          1
+batch_file_flag:
+        DS          1
+lines_per_page:
+        DS          1
+remaining_lines_on_page:
+        DS          1
+object_file_list_start_ptr:
+        DS          2
+label_list_start_ptr:
+        DS          2
+xref_fault_severity:
+        DS          1
+cseg_addr:
+        DS          2
+obj_file_cseg_length:
+        DS          2
+dseg_addr:
+        DS          2
+obj_file_dseg_length:
+        DS          2
+disable_separate_dseg_flag:
+        DS          1
+objectfile_entry_nr:
+        DS          1
+current_label_tag:
+        DS          1
+current_label_abs_addr:
+        DS          2
+object_file_list_current_entry_ptr:
+        DS          2
+current_ext_labels_list_start_addr:
+        DS          2
+external_label_counter:
+        DS          2
+max_external_label_count:
+        DS          2
+start_addr_set_flag:
+        DS          1
+
+;
+;   Object-file list entry:
+;
+;       DS  1   Drive type (+ bit 7 set)
+;       DS  1   Drive number
+;       DS  9   Filename
+;       DS  2   CSEG address
+;       DS  2   CSEG length
+;       DS  2   DSEG address
+;       DS  2   DSEG length
+;
+
+;
+;   Label list entry:
+;
+;       DS  6   Label name
+;       DS  2   Absolute address of label
+;       DS  8   List of tags for label (obj-file nr, + bit 7 set if external ref.)
+;
+;       Note: Object-file number in a tag is 1-indexed
+;
+;       Note: Tags are only used for verifying dependencies and reference overview-
+;             printouts, so if any list of tags overflows, the only side-effect is
+;             that the printed list of cross-references will be missing some object
+;             file names for the labels in question.
+;
+
+;
+;   External labels list entry:
+;
+;       DS  6   Label name
+;
+
+
 ;//////////////////////////////////////////////////////////////////////////////
 
 invalid_output_file_str:

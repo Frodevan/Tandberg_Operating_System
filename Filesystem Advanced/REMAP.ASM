@@ -45,6 +45,8 @@
 ;//
 ;//                 -> Version ID written to 0x2700
 ;//
+;//             2.0: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -110,29 +112,14 @@ ERROR_36    EQU     036H        ; SECTOR NUMBER = 0 OR > 26
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         0C000H
+        ORG         02800H
 start:
         JMP         beginning
 
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Filenames
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-dirfile_name_str:
-        DB          'ISIS',NULL,NULL
-        DB          'DIR'
-
-mapfile_name_str:
-        DB          'ISIS',NULL,NULL
-        DB          'MAP'
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Main program
+;//     Main program: Initialization
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
@@ -174,6 +161,98 @@ flush_next_char:
         CPI         CR
         JNZ         flush_next_char
         JMP         start_remap
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Convert ASCII character in A to uppercase
+        ;
+to_uppercase:
+        CPI         'a'
+        RM
+        CPI         'z'+1
+        RP
+        ANI         0DFH
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     Main program: Termination
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+invalid_drive_nr:
+        MVI         B,ERROR_13
+        JMP         flush_input_after_error
+
+invalid_input:
+        MVI         B,ERROR_11
+        JMP         flush_input_after_error
+
+invalid_drive_type:
+        MVI         B,ERROR_1D
+flush_input_after_error:
+        ;
+        ; Flush remaining command line arguments
+        ;
+flush_next_char_after_error:
+        CPI         CR
+        JZ          quit_with_error
+        CALL        INCHAR
+        RC
+        JMP         flush_next_char_after_error
+
+quit_with_error:
+        MOV         A,B
+        STC
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     Data
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+drive_number:
+        DS          1
+disk_mapfile_block_1_ref:
+        DS          2
+disk_mapfile_block_2_ref:
+        DS          2
+linking_block_buffer:
+        DS          128
+dir_linking_block_ptr:
+        DS          2
+dir_block_count:
+        DS          1
+dir_data_buffer:
+        DS          128
+file_entry_linking_block_ref_ptr:
+        DS          2
+file_entry_counter:
+        DS          1
+file_entry_linking_block_buffer:
+        DS          128
+file_entry_linking_block_ptr:
+        DS          2
+file_entry_next_linking_block_ref:
+        DS          2
+file_linking_block_count:
+        DS          1
+mapfile_data_buffer:
+        DS          256
+file_entry_status_byte_ptr:
+        DS          2
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     Main program: Remap single-sided TOS disk
+;//
+;//////////////////////////////////////////////////////////////////////////////
 
 use_default_drive:
         ;
@@ -406,10 +485,6 @@ remap_files_done:
 
 
 ;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Subroutines
-;//
-;//////////////////////////////////////////////////////////////////////////////
 
         ;
         ; Read linking block of file
@@ -548,87 +623,20 @@ verify_block_reference:
 
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ;
-        ; Convert ASCII character in A to uppercase
-        ;
-to_uppercase:
-        CPI         'a'
-        RM
-        CPI         'z'+1
-        RP
-        ANI         0DFH
-        RET
+dirfile_name_str:
+        DB          'ISIS',NULL,NULL
+        DB          'DIR'
+
+mapfile_name_str:
+        DB          'ISIS',NULL,NULL
+        DB          'MAP'
 
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Errors
+;//     Strings
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
-
-invalid_drive_nr:
-        MVI         B,ERROR_13
-        JMP         flush_input_after_error
-
-invalid_input:
-        MVI         B,ERROR_11
-        JMP         flush_input_after_error
-
-invalid_drive_type:
-        MVI         B,ERROR_1D
-flush_input_after_error:
-        ;
-        ; Flush remaining command line arguments
-        ;
-flush_next_char_after_error:
-        CPI         CR
-        JZ          quit_with_error
-        CALL        INCHAR
-        RC
-        JMP         flush_next_char_after_error
-
-quit_with_error:
-        MOV         A,B
-        STC
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Strings and data
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-drive_number:
-        DS          1
-disk_mapfile_block_1_ref:
-        DS          2
-disk_mapfile_block_2_ref:
-        DS          2
-linking_block_buffer:
-        DS          128
-dir_linking_block_ptr:
-        DS          2
-dir_block_count:
-        DS          1
-dir_data_buffer:
-        DS          128
-file_entry_linking_block_ref_ptr:
-        DS          2
-file_entry_counter:
-        DS          1
-file_entry_linking_block_buffer:
-        DS          128
-file_entry_linking_block_ptr:
-        DS          2
-file_entry_next_linking_block_ref:
-        DS          2
-file_linking_block_count:
-        DS          1
-mapfile_data_buffer:
-        DS          256
-file_entry_status_byte_ptr:
-        DS          2
 
 remapping_done_str:
         DB          'DISKETTE MAP RE-ESTABLISHED',CR

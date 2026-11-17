@@ -165,6 +165,8 @@
 ;//                 -> Catches if there are any problem writing output to CO
 ;//                 -> Fixes the console output pause bug from v1.5
 ;//
+;//             2.0: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -259,7 +261,7 @@ PN_TYPE_3   EQU     008H        ; Page number format: Page ####
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         0C000H
+        ORG         02800H
 start:
         ;
         ; Save stack pointer for breaking out of program from subroutines

@@ -43,6 +43,8 @@
 ;//                 -> System switch input generalized to values A-Z
 ;//                 -> Flushes excess input characters from the extra parameters
 ;//
+;//             2.0a: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -91,7 +93,7 @@ CI_FCB      EQU     0FF00H      ; Console input abstract file FCB pointer
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         0C000H
+        ORG         02800H
 start:
         ;
         ; Get and verify system flag from command line arguments

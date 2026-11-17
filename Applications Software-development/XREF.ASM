@@ -91,6 +91,8 @@
 ;//                 -> Adds a bug where the page number will overshoot the page-
 ;//                    width by two characters, due to the new program title string
 ;//
+;//             2.0: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -166,7 +168,7 @@ ERROR_2E    EQU     02EH        ; IMPROPER ASSIGNMENT FORMAT
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         0C800H
+        ORG         02800H
 start:
 program_origin:
         ;

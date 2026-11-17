@@ -73,6 +73,8 @@
 ;//                 -> Re-introduces support for the B and J drive types without
 ;//                    the bug in v1.5b
 ;//
+;//             2.0a: Entry at 0x2827
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -203,20 +205,6 @@ drive_designator_str:
 ;//
 ;//     Main program
 ;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Convert ASCII character in A to uppercase
-        ;
-to_uppercase:
-        CPI         'a'
-        RM
-        CPI         'z'+1
-        RP
-        ANI         0DFH
-        RET
-
-
 ;//////////////////////////////////////////////////////////////////////////////
 
 start:
@@ -540,6 +528,16 @@ copy_ibm_filename_loop:
 
 ;//////////////////////////////////////////////////////////////////////////////
 
+new_tos_file_exists:
+        LXI         D,new_filename
+        CALL        print_filename
+file_exists:
+        LXI         D,exists_str
+        JMP         quit_with_error_print
+
+
+;//////////////////////////////////////
+
 old_tos_file_not_found:
         LXI         D,old_filename
         CALL        print_filename
@@ -594,14 +592,18 @@ old_file_protected:
         JMP         quit_with_error_print
 
 
-;//////////////////////////////////////
+;//////////////////////////////////////////////////////////////////////////////
 
-new_tos_file_exists:
-        LXI         D,new_filename
-        CALL        print_filename
-file_exists:
-        LXI         D,exists_str
-        JMP         quit_with_error_print
+        ;
+        ; Convert ASCII character in A to uppercase
+        ;
+to_uppercase:
+        CPI         'a'
+        RM
+        CPI         'z'+1
+        RP
+        ANI         0DFH
+        RET
 
 
 ;//////////////////////////////////////////////////////////////////////////////
