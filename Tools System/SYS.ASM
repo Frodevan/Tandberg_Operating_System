@@ -47,6 +47,10 @@
 ;//                    which may most likely cause a crash if non-alphabetic values
 ;//                    are used
 ;//
+;//             2.0b: Entry at 0x2800
+;//
+;//                 -> Tones down the verbosity to a less excessive level
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -60,7 +64,6 @@
 ;
 NULL        EQU     000H        ; Null character
 CR          EQU     00DH        ; Cartridge Return
-QUOTATION   EQU     022H        ; Quotation
 
 ;
 ; XMON and TOS system data
@@ -73,7 +76,6 @@ SSWITCH     EQU     0272CH      ; TOS system switch
 ;
 INCHAR      EQU     0FD09H      ; Input single character
 PUT         EQU     0FD12H      ; Output string of characters, inclusive CR
-PUTSTR      EQU     0FD15H      ; Output string of characters, exclusive CR
 
 ;
 ; TOS standard files
@@ -144,75 +146,14 @@ invalid_system_flag:
 ;//////////////////////////////////////////////////////////////////////////////
 
         ;
-        ; Update TOS system flag
+        ; Update TOS system flag and report a verbose description
         ;
 valid_system_flag:
-        ;
-        ; Check if the TOS system flag is currently set...
-        ;
-        LDA         SSWITCH
-        ANA         A
-        JNZ         system_flag_already_set
-        ;
-        ; ... if not, update it right away and report
-        ;
         MOV         A,C
         STA         SSWITCH
-        STA         sys_switch_set_str + 22
-        LXI         D,sys_switch_set_str
-        LHLD        CO_FCB
-        CALL        PUTSTR
-        RC
-        JMP         print_current_switch
-
-
-;//////////////////////////////////////
-
-        ;
-        ; Change already set TOS system flag
-        ;
-system_flag_already_set:
-        ;
-        ; Check if the old TOS system flag is the same as the new value...
-        ;
-        CMP         C
-        JZ          system_flag_similar
-        ;
-        ; ... if not, update it and report on the change
-        ;
-        STA         sys_switch_changed_str + 28
-        MOV         A,C
-        STA         SSWITCH
-        STA         sys_switch_changed_str + 35
-        LXI         D,sys_switch_changed_str
-        LHLD        CO_FCB
-        CALL        PUTSTR
-        RC
-        JMP         print_current_switch
-
-
-;//////////////////////////////////////
-
-        ;
-        ; TOS system flag is already set to the new value, so only report it
-        ;
-system_flag_similar:
-        LXI         D,sys_switch_unchanged_str
-        LHLD        CO_FCB
-        CALL        PUTSTR
-        RC
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Report a verbose description of the newly set TOS system switch value
-        ;
-print_current_switch:
         ;
         ; Turn switch value into a 16-bit index value
         ;
-        MOV         A,C
         SUI         'A'
         MOV         E,A
         MVI         D,000H
@@ -345,14 +286,7 @@ newline_str:
         DB          CR
 sys_switch_cleared_str:
         DB          'SYSTEM SWITCH CLOSED',CR
-sys_switch_set_str:
-        DB          'SYSTEM SWITCH SET TO ',QUOTATION,' ',QUOTATION,CR
-sys_switch_changed_str:
-        DB          'SYSTEM SWITCH CHANGED FROM ',QUOTATION,' ',QUOTATION
-        DB          ' TO ',QUOTATION,' ',QUOTATION,CR
-sys_switch_unchanged_str:
-        DB          'SYSTEM SWITCH UNCHANGED',CR
 switch_c_str:
-        DB          '  (BATCH JOB ABORTION INHIBITED)',CR
+        DB          'BATCH JOB ABORTION SUSPENDED',CR
 switch_s_str:
-        DB          '  (FILE PROTECTION INHIBITED)',CR
+        DB          'FILE PROTECTION SUSPENDED',CR

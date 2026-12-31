@@ -42,6 +42,12 @@
 ;//                 -> Has a bug where drive type D can only be selected by use of
 ;//                    the default drive
 ;//
+;//             2.0b: Entry at 0x2A0D
+;//
+;//                 -> Fixes the drive-type select bug from v2.0a
+;//                 -> Clears any unused directory-entries instead of just setting
+;//                    the end-of-directory status
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -81,6 +87,7 @@ SIGNATURE   EQU     02700H      ; Program signature
 ;
 INCHAR      EQU     0FD09H      ; Input single character
 PUT         EQU     0FD12H      ; Output string of characters, inclusive CR
+UPCHAR      EQU     0FE54H      ; Convert single character to uppercase
 
 ;
 ; TOS standard files
@@ -166,9 +173,8 @@ clear_whitespace_loop:
         CALL        INCHAR
         RC
         STA         current_char
-        CALL        to_uppercase
-        CPI         'F'
-        JNZ         invalid_drive
+        CALL        UPCHAR
+        STA         drive_type
         CALL        INCHAR
         RC
         STA         current_char
@@ -278,8 +284,13 @@ d_check_next_file_entry:
 
 d_clear_next_file_entry:
         MVI         M,07FH
-        LXI         D,020H
-        DAD         D
+        INX         H
+        MVI         E,31
+d_clear_file_entry_loop:
+        MVI         M,000H
+        INX         H
+        DCR         E
+        JNZ         d_clear_file_entry_loop
         LDA         output_file_entry_countdown
         DCR         A
         STA         output_file_entry_countdown
@@ -441,8 +452,13 @@ check_next_file_entry:
 
 clear_next_file_entry:
         MVI         M,07FH
-        LXI         D,010H
-        DAD         D
+        INX         H
+        MVI         E,15
+clear_file_entry_loop:
+        MVI         M,000H
+        INX         H
+        DCR         E
+        JNZ         clear_file_entry_loop
         LDA         output_file_entry_countdown
         DCR         A
         STA         output_file_entry_countdown
@@ -549,24 +565,6 @@ flush_next_input_char:
         RC
         CPI         CR
         JNZ         flush_next_input_char
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Subroutines
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Convert ASCII char in A to uppercase
-        ;
-to_uppercase:
-        CPI         'a'
-        RM
-        CPI         'z'+1
-        RP
-        ANI         0DFH
         RET
 
 

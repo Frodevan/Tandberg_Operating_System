@@ -68,6 +68,11 @@
 ;//
 ;//             2.0b: Entry at 0x2800
 ;//
+;//                 -> Uses TOS-II API for most IO and file handling
+;//                 -> Adds routine for IBM double-sided drive type
+;//                 -> Introduces a bug where the filename may not be printed right
+;//                    when deleting from double-sided IBM disks
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -125,6 +130,11 @@ FILENAME    EQU     0FDCDH      ; Input TOS filename
 IBFIL       EQU     0FDD0H      ; Input IBM-3740 filename
 RELN        EQU     0FDD3H      ; Release next N blocks from linking block
 RELBLK      EQU     0FDD6H      ; Release a single block on current Intel disk
+DELETE      EQU     0FE2AH      ; Delete TOS-II file
+GETFNAME    EQU     0FE42H      ; Input TOS-II filename
+PUTFNAME    EQU     0FE45H      ; Output TOS-II filename
+DEVDRV_LD   EQU     0FE48H      ; Load TOS-II device-driver
+UPCHAR      EQU     0FE54H      ; Convert single character to uppercase
 
 ;
 ; TOS standard files
@@ -133,30 +143,21 @@ CI_FCB      EQU     0FF00H      ; Console input abstract file FCB pointer
 CO_FCB      EQU     0FF02H      ; Console output abstract file FCB pointer
 
 ;
+; TOS-II system data
+;
+APP_DEVDRV  EQU     0FF30H      ; Application-level device-driver entry
+
+;
 ; TOS Errors
 ;
-ERROR_0F    EQU     00FH        ; DISKETTE MAP MISSING
+ERROR_0A    EQU     00AH        ; NAME NOT IN DIRECTORY
+ERROR_0F    EQU     00FH        ; VOLUME MAP MISSING
+ERROR_11    EQU     011H        ; IMPROPER UNIT SPECIFICATION
+ERROR_14    EQU     014H        ; FILE PROTECTED
 ERROR_20    EQU     020H        ; DELETED DATA RECORD
+ERROR_26    EQU     026H        ; IMPROPER PARAMETER OR PARAMETER STRING
 ERROR_38    EQU     038H        ; ROUTINE NOT AVAILABLE
 ERROR_5B    EQU     05BH        ; IMPROPER VOLUME FORMAT
-
-;
-; TOS file attributes
-;
-ATTR_S      EQU     002H        ; System file
-ATTR_W      EQU     004H        ; Write-protected file
-ATTR_F      EQU     080H        ; Format file
-
-;
-; TOS-II file attributes byte 1
-;
-ATTR_S_DSDD EQU     004H        ; System file
-ATTR_W_DSDD EQU     040H        ; Write-protected file
-
-;
-; TOS-II file attributes byte 3
-;
-ATTR_F_DSDD EQU     020H        ; Format file
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -203,10 +204,10 @@ prune_leading_spaces_loop:
         ; Check for custom drive designator specified, and set up drive type
         ;
         CPI         ':'
-        JNZ         delete_tos_dsdd_file
+        JNZ         drive_set
         CALL        INCHAR
         RC
-        CALL        to_uppercase
+        CALL        UPCHAR
         STA         input_char
         STA         drive_designator+1
         ;
@@ -217,7 +218,7 @@ prune_leading_spaces_loop:
         STA         input_char
         SUI         '0'
         JM          invalid_drive
-        CPI         4
+        CPI         9+1
         JP          invalid_drive
         STA         drive_nr
         ;
@@ -231,466 +232,23 @@ prune_leading_spaces_loop:
         CALL        INCHAR
         RC
         STA         input_char
+drive_set:
+        ;
+        ; Load application driver corresponding to the drive type
+        ;
         LDA         drive_designator+1
-        CPI         'D'
-        JZ          delete_tos_dsdd_file
-        CPI         'F'
-        JZ          delete_tos_sssd_file
-        CPI         'I'
-        JZ          delete_ibm_dsdd_file
-        CPI         'J'
-        JZ          delete_ibm_sssd_file
-        JMP         invalid_drive
+        MOV         B,A
+        LXI         H,APP_DEVDRV
+        CALL        DEVDRV_LD
+        RC
+        LHLD        device_driver_entry_ptr
+        PCHL
 
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Main program: Double-sided TOS disk file
+;//     Main program: Termination
 ;//
-;//////////////////////////////////////////////////////////////////////////////
-
-delete_tos_dsdd_file:
-        ;
-        ; Parse filename, and following line end or deliminer
-        ;
-        LDA         input_char
-        LXI         D,filename_str
-        CALL        DFILENAME
-        RC
-        STA         input_char
-        CPI         CR
-        JZ          d_valid_filename_input
-        CPI         ','
-        JNZ         invalid_input
-d_valid_filename_input:
-        ;
-        ; Get TOS-II double-density disk format signature tag
-        ;
-        LXI         H,data_buffer
-        LXI         B,1*DISK_TRACK + 26*DISK_SECTOR
-        LDA         drive_nr
-        CALL        DDSRDW
-        RC
-        LXI         D,data_buffer + 011H
-        ;
-        ; Verify format signature
-        ;
-        LXI         H,tos_dsdd_signature
-        MVI         B,8
-compare_next_signature_char:
-        LDAX        D
-        CMP         M
-        MVI         A,ERROR_5B
-        STC
-        RNZ
-        INX         H
-        INX         D
-        DCR         B
-        JNZ         compare_next_signature_char
-        ;
-        ; Print full filename with drive designator
-        ;
-        CALL        print_filename
-        RC
-        ;
-        ; Store track and sector of mapfile data blocks
-        ;
-        LXI         H,1*DISK_TRACK + 1*DISK_SECTOR
-        SHLD        MAP1
-        LXI         H,1*DISK_TRACK + 2*DISK_SECTOR
-        SHLD        MAP2
-        ;
-        ; try to look up file
-        ;
-        LXI         H,filename_str
-        LDA         drive_nr
-        CALL        DLOCDIR
-        RC
-        MOV         A,M
-        ANA         A
-        JNZ         file_not_found
-        SHLD        file_entry_data_ptr
-        ;
-        ; Check attributes of file for delete protection
-        ;
-        LXI         D,00EH
-        DAD         D
-        LDA         SSWITCH
-        CPI         'S'
-        JZ          d_commit_to_delete_intel_file
-        MOV         A,M
-        ANI         ATTR_W_DSDD + ATTR_S_DSDD
-        JNZ         d_protected_file
-        INX         H
-        INX         H
-        MOV         A,M
-        ANI         ATTR_F_DSDD
-        JNZ         d_protected_file
-d_commit_to_delete_intel_file:
-        ;
-        ; Delete normal file: Mark file as inactive and get linking block
-        ;
-        LHLD        file_entry_data_ptr
-        MVI         M,0FFH
-        LXI         D,01EH
-        DAD         D
-        MOV         E,M
-        INX         H
-        MOV         D,M
-        XCHG
-        SHLD        linking_block_track_sector
-        XCHG
-        ;
-        ; Write changes in file directory back to disk
-        ;
-        LHLD        TRK
-        DCX         H
-        MOV         B,M
-        DCX         H
-        MOV         C,M
-        LXI         H,BUF2
-        LDA         drive_nr
-        CALL        DDSWRW
-        RC
-        ;
-        ; Free up all blocks previously reserved by the deleted file
-        ;
-d_free_next_linking_block:
-        ;
-        ; Read next linking block in chain
-        ;
-        MOV         B,D
-        MOV         C,E
-        LDA         drive_nr
-        LXI         H,data_buffer
-        CALL        DDSRDW
-        RC
-        ;
-        ; Release the linking block itself
-        ;
-        CALL        DRELBLK
-        RC
-        ;
-        ; Release all blocks in the linking block
-        ;
-        LXI         H,data_buffer+4
-        MVI         A,62
-        CALL        DRELN
-        RC
-        ;
-        ; Get track and sector of the next linking block
-        ;
-        LHLD        data_buffer+2
-        MOV         A,H
-        ORA         L
-        XCHG
-        JNZ         d_free_next_linking_block
-        ;
-        ; Print status after deletion
-        ;
-        JMP         file_deleted
-
-
-;//////////////////////////////////////
-
-d_protected_file:
-        LXI         D,protected_str
-        JMP         file_done
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Main program: Single-sided TOS disk file
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-delete_tos_sssd_file:
-        ;
-        ; Parse filename, and following line end or deliminer
-        ;
-        LDA         input_char
-        LXI         D,filename_str
-        CALL        FILENAME
-        RC
-        STA         input_char
-        CPI         CR
-        JZ          valid_filename_input
-        CPI         ','
-        JNZ         invalid_input
-valid_filename_input:
-        ;
-        ; Print full filename with drive designator
-        ;
-        CALL        print_filename
-        RC
-        ;
-        ; Prepare to delete file on intel-type floppy disk, look up mapfile
-        ;
-        LXI         H,mapfile_name
-        LDA         drive_nr
-        CALL        LOCDIR
-        RC
-        MOV         A,M
-        ANA         A
-        MVI         A,ERROR_0F
-        STC
-        RNZ
-        ;
-        ; Read mapfile linking block
-        ;
-        LXI         D,14
-        DAD         D
-        PUSH        B
-        MOV         C,M
-        INX         H
-        MOV         B,M
-        LXI         H,BUF2
-        LDA         drive_nr
-        CALL        DSRDW
-        POP         B
-        RC
-        ;
-        ; Store track and sector of mapfile data blocks
-        ;
-        LHLD        BUF2+4
-        SHLD        MAP1
-        LHLD        BUF2+6
-        SHLD        MAP2
-        ;
-        ; try to look up file
-        ;
-        LXI         H,filename_str
-        LDA         drive_nr
-        CALL        LOCDIR
-        RC
-        MOV         A,M
-        ANA         A
-        JNZ         file_not_found
-        SHLD        file_entry_data_ptr
-        ;
-        ; Check attributes of file for delete protection
-        ;
-        LXI         D,00AH
-        DAD         D
-        LDA         SSWITCH
-        CPI         'S'
-        JZ          commit_to_delete_intel_file
-        MOV         A,M
-        ANI         ATTR_F + ATTR_W + ATTR_S
-        JNZ         protected_file
-commit_to_delete_intel_file:
-        ;
-        ; Delete normal file: Mark file as inactive and get linking block
-        ;
-        LHLD        file_entry_data_ptr
-        MVI         M,0FFH
-        LXI         D,00EH
-        DAD         D
-        MOV         E,M
-        INX         H
-        MOV         D,M
-        XCHG
-        SHLD        linking_block_track_sector
-        XCHG
-        ;
-        ; Write changes in file directory back to disk
-        ;
-        LHLD        TRK
-        DCX         H
-        MOV         B,M
-        DCX         H
-        MOV         C,M
-        LXI         H,BUF2
-        LDA         drive_nr
-        CALL        DSWRW
-        RC
-        ;
-        ; Free up all blocks previously reserved by the deleted file
-        ;
-free_next_linking_block:
-        ;
-        ; Read next linking block in chain
-        ;
-        MOV         B,D
-        MOV         C,E
-        LDA         drive_nr
-        LXI         H,data_buffer
-        CALL        DSRDW
-        RC
-        ;
-        ; Release the linking block itself
-        ;
-        CALL        RELBLK
-        RC
-        ;
-        ; Release all blocks in the linking block
-        ;
-        LXI         H,data_buffer+4
-        MVI         A,62
-        CALL        RELN
-        RC
-        ;
-        ; Get track and sector of the next linking block
-        ;
-        LHLD        data_buffer+2
-        MOV         A,H
-        ORA         L
-        XCHG
-        JNZ         free_next_linking_block
-        ;
-        ; Print status after deletion
-        ;
-        JMP         file_deleted
-
-
-;//////////////////////////////////////
-
-protected_file:
-        LXI         D,protected_str
-        JMP         file_done
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Main program: Double-sided IBM disk file
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-delete_ibm_dsdd_file:
-        MVI         A,ERROR_38
-        STC
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Main program: Single-sided IBM disk file
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-delete_ibm_sssd_file:
-        ;
-        ; Parse IBM filename, and following line end or deliminer
-        ;
-        LDA         input_char
-        LXI         D,filename_str
-        CALL        IBFIL
-        RC
-        STA         input_char
-        CPI         CR
-        JZ          valid_ibm_file
-        CPI         ','
-        JNZ         invalid_input
-valid_ibm_file:
-        LXI         D,filename_str
-        CALL        print_ibm_filename
-        RC
-        ;
-        ; Look up IBM file
-        ;
-        LXI         B,0*DISK_TRACK + 8*DISK_SECTOR
-check_next_ibm_file:
-        LDA         drive_nr
-        LXI         H,BUF2
-        CALL        DSRAW
-        JNC         active_ibm_file
-        CPI         ERROR_20
-        STC
-        RNZ
-        JMP         inactive_ibm_file
-
-active_ibm_file:
-        LXI         D,filename_str
-        CALL        compare_ibm_filename
-        JZ          ibm_file_found
-inactive_ibm_file:
-        INX         B
-        MOV         A,C
-        CPI         27
-        JC          check_next_ibm_file
-        JMP         file_not_found
-
-ibm_file_found:
-        ;
-        ; Set deleted tag and write back to disk
-        ;
-        LXI         H,BUF2
-        MVI         M,'D'
-        INX         H
-        MVI         M,'D'
-        INX         H
-        MVI         M,'R'
-        INX         H
-        MVI         M,'1'
-        LDA         drive_nr
-        LXI         H,BUF2
-        CALL        DSWAW
-        RC
-        ;
-        ; Convert to deleted sector type
-        ;
-        LDA         drive_nr
-        LXI         H,BUF2
-        CALL        DSRDW
-        JNC         ibm_mark_deleted
-        CPI         ERROR_20
-        STC
-        RNZ
-ibm_mark_deleted:
-        LXI         H,BUF2
-        LDA         drive_nr
-        CALL        DSDLW
-        RC
-        JMP         file_deleted
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Subroutines
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Compare current IBM file record against a filename
-        ;
-compare_ibm_filename:
-        PUSH        H
-        PUSH        B
-        ;
-        ; Replace any NULL-chars of input IBM filename with spaces
-        ;
-        PUSH        D
-        MVI         B,8
-prepare_ibm_filename_loop:
-        LDAX        D
-        ORA         A
-        JNZ         ibm_filename_char_ready
-        MVI         A,' '
-        STAX        D
-ibm_filename_char_ready:
-        INX         D
-        DCR         B
-        JNZ         prepare_ibm_filename_loop
-        POP         D
-        ;
-        ; Compare input IBM filename against filename in IBM file record
-        ;
-        MVI         B,8
-        LXI         H,BUF2+5
-compare_next_ibm_filename_char:
-        LDAX        D
-        CMP         M
-        JNZ         compare_ibm_filename_done
-        INX         H
-        INX         D
-        DCR         B
-        JNZ         compare_next_ibm_filename_char
-compare_ibm_filename_done:
-        POP         B
-        POP         H
-        RET
-
-
 ;//////////////////////////////////////////////////////////////////////////////
 
 file_not_found:
@@ -702,6 +260,13 @@ file_not_found:
 
 file_deleted:
         LXI         D,deleted_str
+        JMP         file_done
+
+
+;//////////////////////////////////////
+
+protected_file:
+        LXI         D,protected_str
 file_done:
         LHLD        CO_FCB
         CALL        PUT
@@ -713,170 +278,236 @@ file_done:
         CPI         ','
         JZ          beginning
         ANA         A
-        RET
+        JMP         flush_input_and_quit
 
 
 ;//////////////////////////////////////
 
 invalid_drive:
-        LXI         D,improper_unit_str
-        JMP         print_error
+        MVI         A,ERROR_11
+        STC
+        JMP         flush_input_and_quit
 
 
 ;//////////////////////////////////////
 
 invalid_input:
-        LXI         D,improper_params_str
-
-print_error:
-        ;
-        ; Print error message
-        ;
-        LHLD        CO_FCB
-        CALL        PUT
-        RC
+        MVI         A,ERROR_26
+        STC
+flush_input_and_quit:
         ;
         ; Flush remaining input before ending program
         ;
+        PUSH        PSW
         LDA         input_char
 flush_input:
         CPI         CR
-        RZ
+        JZ          input_flushed
         LHLD        CI_FCB
         CALL        INCHAR
-        RC
-        JMP         flush_input
+        JNC         flush_input
+input_flushed:
+        POP         PSW
+        RET
 
 
 ;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     App-level device driver: Double-sided TOS disk file
+;//
+;//////////////////////////////////////////////////////////////////////////////
 
+delete_tos_dsdd_file:
         ;
-        ; Print filename of Intel or Tape file
+        ; Verify that the current drive is a valid number
         ;
-print_filename:
-        ;
-        ; Add drive number to drive designator string and print it
-        ;
-        LHLD        CO_FCB
-        LXI         D,drive_designator
         LDA         drive_nr
-        ADI         '0'
-        STA         drive_designator+2
-        CALL        PUTSTR
+        CPI         4
+        JNC         invalid_drive
+        ;
+        ; Parse filename, and following line end or deliminer
+        ;
+        LDA         input_char
+        LXI         D,filename_str
+        MVI         B,'D'
+        CALL        GETFNAME
+        RC
+        STA         input_char
+        CPI         CR
+        JZ          d_valid_filename_input
+        CPI         ','
+        JNZ         invalid_input
+d_valid_filename_input:
+        ;
+        ; Print full filename with drive designator
+        ;
+        LDA         drive_nr
+        MVI         B,'D'
+        LXI         H,filename_str
+        CALL        PUTFNAME
         RC
         ;
-        ; Print main part of filename
+        ; Detele file
+        ;
+        LDA         drive_nr
+        MVI         B,'D'
+        LXI         H,filename_str
+        CALL        DELETE
+        JNC         file_deleted
+        CPI         ERROR_0A
+        JZ          file_not_found
+        CPI         ERROR_14
+        JZ          protected_file
+        STC
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     App-level device driver: Double-sided IBM disk file
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+delete_ibm_dsdd_file:
+        ;
+        ; Verify that the current drive is a valid number
+        ;
+        LDA         drive_nr
+        CPI         4
+        JNC         invalid_drive
+        ;
+        ; Parse filename, and following line end or deliminer
+        ;
+        LDA         input_char
+        LXI         D,filename_str
+        MVI         B,'I'
+        CALL        GETFNAME
+        RC
+        STA         input_char
+        CPI         CR
+        JZ          i_valid_filename_input
+        CPI         ','
+        JNZ         invalid_input
+i_valid_filename_input:
+        ;
+        ; Print full filename with drive designator
         ;
         LXI         D,filename_str
-        MVI         B,6
-print_next_filename_char:
-        LDAX        D
-        ORA         A
-        JZ          filename_chars_done
-        CALL        OUTCHAR
-        RC
-        ;
-        ; Advance to next filename character
-        ;
-        INX         D
-        DCR         B
-        JNZ         print_next_filename_char
-filename_chars_done:
-        ;
-        ; Point to start of file extension
-        ;
-        MOV         C,B
-        MVI         B,3
-        LXI         D,filename_str+6
-        LDA         drive_designator+1
-        CPI         'D'
-        JNZ         print_file_extension
-        INX         D
-        INX         D
-print_file_extension:
-        ;
-        ; Skip filename extension delimer if no extension
-        ;
-        LDAX        D
-        ORA         A
-        JZ          file_extension_done
-        ;
-        ; Print filename extension
-        ;
-        MVI         A,'.'
-        CALL        OUTCHAR
-        RC
-print_next_file_ext_char:
-        LDAX        D
-        ORA         A
-        JZ          file_extension_done
-        CALL        OUTCHAR
-        RC
-        ;
-        ; Advance to next filename extension character
-        ;
-        INX         D
-        DCR         B
-        JNZ         print_next_file_ext_char
-file_extension_done:
-        ;
-        ; Pad out the rest of the filename print with spaces
-        ;
-        MOV         A,C
-        ADD         B
-        INR         A
-        MOV         B,A
-pad_filename_print_loop:
-        MVI         A,' '
-        CALL        OUTCHAR
-        RC
-        DCR         B
-        JNZ         pad_filename_print_loop
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Print filename of IBM-3740 file
-        ;
-print_ibm_filename:
-        ;
-        ; Add drive number to drive designator string and print it
-        ;
-        PUSH        D
-        LHLD        CO_FCB
-        LXI         D,drive_designator
+        MVI         B,'I'
         LDA         drive_nr
-        ADI         '0'
-        STA         drive_designator+2
-        CALL        PUTSTR
-        POP         D
+        CALL        PUTFNAME
         RC
         ;
-        ; Print IBM filename
+        ; Detele file
         ;
-        MVI         B,8
-print_next_ibm_filename_char:
-        LDAX        D
-        CALL        OUTCHAR
-        RC
-        INX         D
-        DCR         B
-        JNZ         print_next_ibm_filename_char
-        MVI         A,' '
-        CALL        OUTCHAR
+        LXI         H,filename_str
+        MVI         B,'I'
+        LDA         drive_nr
+        CALL        DELETE
+        JNC         file_deleted
+        CPI         ERROR_0A
+        JZ          file_not_found
+        STC
         RET
 
 
 ;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     App-level device driver: Single-sided TOS disk file
+;//
+;//////////////////////////////////////////////////////////////////////////////
 
-to_uppercase:
-        CPI         'a'
-        RM
-        CPI         'z'+1
-        RP
-        ANI         0DFH
+delete_tos_sssd_file:
+        ;
+        ; Verify that the current drive is a valid number
+        ;
+        LDA         drive_nr
+        CPI         4
+        JNC         invalid_drive
+        ;
+        ; Parse filename, and following line end or deliminer
+        ;
+        LDA         input_char
+        LXI         D,filename_str
+        MVI         B,'F'
+        CALL        GETFNAME
+        RC
+        STA         input_char
+        CPI         CR
+        JZ          f_valid_filename_input
+        CPI         ','
+        JNZ         invalid_input
+f_valid_filename_input:
+        ;
+        ; Print full filename with drive designator
+        ;
+        LXI         H,filename_str
+        MVI         B,'F'
+        LDA         drive_nr
+        CALL        PUTFNAME
+        RC
+        ;
+        ; Detele file
+        ;
+        LXI         H,filename_str
+        MVI         B,'F'
+        LDA         drive_nr
+        CALL        DELETE
+        JNC         file_deleted
+        CPI         ERROR_0A
+        JZ          file_not_found
+        CPI         ERROR_14
+        JZ          protected_file
+        STC
+        RET
+
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     App-level device driver: Single-sided IBM disk file
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+delete_ibm_sssd_file:
+        ;
+        ; Verify that the current drive is a valid number
+        ;
+        LDA         drive_nr
+        CPI         4
+        JNC         invalid_drive
+        ;
+        ; Parse filename, and following line end or deliminer
+        ;
+        LDA         input_char
+        LXI         D,filename_str
+        MVI         B,'J'
+        CALL        GETFNAME
+        RC
+        STA         input_char
+        CPI         CR
+        JZ          j_valid_filename_input
+        CPI         ','
+        JNZ         invalid_input
+j_valid_filename_input:
+        ;
+        ; Print full filename with drive designator
+        ;
+        LXI         D,filename_str
+        MVI         B,'J'
+        LDA         drive_nr
+        CALL        PUTFNAME
+        RC
+        ;
+        ; Detele file
+        ;
+        LXI         H,filename_str
+        MVI         B,'J'
+        LDA         drive_nr
+        CALL        DELETE
+        JNC         file_deleted
+        CPI         ERROR_0A
+        JZ          file_not_found
+        STC
         RET
 
 
@@ -892,33 +523,45 @@ deleted_str:
         DB          'DELETED',CR
 protected_str:
         DB          'PROTECTED',CR
-improper_unit_str:
-        DB          'IMPROPER UNIT SPECIFICATION',CR
-improper_params_str:
-        DB          'IMPROPER PARAMETER LIST',CR
 
-ibm_read_call_ptr:
-        DW          00000H
-ibm_write_call_ptr:
-        DW          00000H
-file_entry_data_ptr:
-        DW          00000H
-linking_block_track_sector:
-        DW          00000H
+app_device_drivers:
+        DB          'D'
+        DB          003H
+        DW          delete_tos_dsdd_file
+        DB          'F'
+        DB          003H
+        DW          delete_tos_sssd_file
+        DB          'I'
+        DB          002H
+        DW          delete_ibm_dsdd_file
+        DB          'J'
+        DB          002H
+        DW          delete_ibm_sssd_file
+        DB          NULL
+
 drive_nr:
         DB          0
 input_char:
         DB          NULL
-tos_dsdd_signature:
-        DB          'TANDBERG'
-mapfile_name:
-        DB          'ISIS',NULL,NULL
-        DB          'MAP'
 
 drive_designator:
         DB          ':D0:',CR
 filename_str:
-        DS          13
+        DS          9
 
-data_buffer:
-        DS          256
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     TOS-II application-level device driver entry
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+        ORG         APP_DEVDRV
+        DW          app_device_drivers
+        DW          4
+device_driver_drive_type:
+        DS          1
+device_driver_flags:
+        DS          1
+device_driver_entry_ptr:
+        DS          2

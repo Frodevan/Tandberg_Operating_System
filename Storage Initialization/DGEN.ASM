@@ -28,10 +28,6 @@
 ;//         in the copy. System files will only be included if the S option is
 ;//         included.
 ;//
-;//         NOTE: This version relies on a preliminarty version of the TOS-II API,
-;//               so copying from double-sided disks will only work on the Beta-
-;//               version of TOS-II v2.0.
-;//
 ;//
 ;//         Changelog:
 ;//
@@ -69,6 +65,10 @@
 ;//                 -> Double-sided drive type added
 ;//                 -> Has a bug that at least a source drive must be specified to
 ;//                    add the S option
+;//
+;//             2.0b: Entry at 0x301E
+;//
+;//                 -> Conform to the API of the release-version of TOS-II v2.0
 ;//
 
 
@@ -125,7 +125,7 @@ PUTSTR      EQU     0FD15H      ; Output string of characters, exclusive CR
 GETBIN      EQU     0FD18H      ; Input a given number of raw bytes
 OPEN        EQU     0FD1EH      ; Open block device
 CLOSE       EQU     0FD27H      ; Close block device
-DNEXTFILE   EQU     0FDB8H      ; Get next file on double-sided disk
+NEXTFILE    EQU     0FE27H      ; Get next file on drive
 
 ;
 ; TOS constants
@@ -795,8 +795,9 @@ d_check_next_file:
         ;
         ; Look up next file in directory
         ;
+        MVI         B,'D'
         LXI         H,directory_iterator
-        CALL        DNEXTFILE
+        CALL        NEXTFILE
         JC          d_copying_done
         SHLD        file_entry_ptr
         ;

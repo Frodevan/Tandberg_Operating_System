@@ -86,6 +86,17 @@
 ;//                 -> No longer checks if TOS file assignement buffers have been
 ;//                    accidentally overwritten
 ;//
+;//             v3.0b: Entry at 0x2800
+;//
+;//                 -> Fixes the symbol name corrupts external symbol number bug
+;//                    from v2.2a
+;//                 -> Fixes the external reference number bug that was at least
+;//                    present in v2.2b
+;//                 -> External references cannot be used for subtraction
+;//                 -> Total error count now fully supports 4 digits
+;//                 -> Ends program early on text-output error
+;//                 -> Uses the TOS-II exclusive re-open file mode
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -153,19 +164,9 @@ SL_FCB      EQU     0FF08H      ; Standard line-printer output abstract file FCB
 AL_FCB      EQU     0FF0EH      ; Auxilliary line-printer output abstract file FCB pointer
 
 ;
-; TOS File Control Block, block device variables
-;
-FCB_DRVFMT  EQU     01BH        ; Media format
-
-;
 ; FCB mode flags
 ;
-FM_INPUT    EQU     001H        ; File open for reading flag
-FM_OUTPUT   EQU     002H        ; File open for writing flag
-FM_BINARY   EQU     004H        ; Binary flag
-FM_ASSIGNED EQU     020H        ; Assigned and opened by command line flag
-FM_NO_CLOSE EQU     040H        ; Don't close file flag
-FM_EOF      EQU     080H        ; End of file flag
+FM_RST_INP  EQU     010H        ; Close and re-open input file
 
 ;
 ; RASM error codes
@@ -276,7 +277,6 @@ IC_WI_MOVE  EQU     13          ; Move instruction, word register and immediate 
 
         ORG         02800H
 start:
-beginning:
         ;
         ; Save stack pointer to be able to break out to TOS from subroutines
         ;
@@ -289,6 +289,7 @@ beginning:
         LXI         D,rasm_title_str
         LHLD        CO_FCB
         CALL        PUT
+        JC          exit_to_tos
         ;
         ; Assemble input file
         ;
@@ -1163,10 +1164,10 @@ init_second_pass:
         SHLD        current_dseg_head
         SHLD        last_abs_address
         SHLD        source_code_line_nr_bcd
+        SHLD        total_error_count
         XRA         A
         STA         record_content_len
         STA         source_code_line_nr_bcd + 2
-        STA         total_error_count
         MVI         A,BASE_CSEG
         STA         current_addr_base_type
         RET
@@ -2053,7 +2054,6 @@ p2_parse_next_byteval:
         JZ          db_err_check_done
         MVI         A,SB_EXP_ERR
         STA         current_error_nr
-        STA         expr_next_char
 db_err_check_done:
         ;
         ; Start on a new line if multi-value definition is done
@@ -2413,11 +2413,13 @@ finalize_assembly:
         ;
         ; List total number of errors
         ;
-        LDA         total_error_count
-        ORA         A
+        LHLD        total_error_count
+        MOV         A,L
+        ORA         H
         JZ          final_error_report_ready
+        XCHG
         LXI         H,final_err_report_str
-        CALL        EDBH
+        CALL        EDWH
 final_error_report_ready:
         LXI         D,final_err_report_str
         XRA         A
@@ -2431,7 +2433,7 @@ final_error_report_ready:
         LHLD        CO_FCB
         LXI         D,final_err_report_str
         CALL        PUT
-        JMP         list_symb_table
+        JC          exit_to_tos
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -3107,100 +3109,12 @@ copy_src_line_nr_loop:
         ;
 end_first_pass:
         ;
-        ; Prepare to reset a chain of input files on SI
-        ;
-        LXI         H,NULL
-        PUSH        H
-        LHLD        SI_FCB
-reset_next_chained_file:
-        ;
-        ; Check if the current file is a chained file
-        ;
-        MOV         A,M
-        CPI         6
-        JNZ         reset_block_device_file
-        ;
-        ; Clear End of File bit from the mode in the current chained file
-        ;
-        INX         H               ; FCB + FCB_MODE
-        MVI         A,NOT-(FM_EOF)
-        ANA         M
-        MOV         M,A
-        ;
-        ; Add the first chained file to still pending files to reset on stack
-        ;
-        INX         H
-        MOV         E,M             ; FCB + reference to first chained file
-        INX         H
-        MOV         D,M
-        PUSH        D
-        ;
-        ; Reset the second chained file recursively
-        ;
-        INX         H
-        MOV         E,M             ; FCB + reference to second chained file
-        INX         H
-        MOV         D,M
-        XCHG
-        JMP         reset_next_chained_file
-
-reset_block_device_file:
-        ;
-        ; Reset non-chained file and continue with next pending file if any
-        ;
-        CALL        reset_file_state
-        POP         H
-        MOV         A,H
-        ORA         L
-        JNZ         reset_next_chained_file
-        ;
         ; Attempt to re-open input file for reading
         ;
-        MVI         A,FM_INPUT
+        MVI         A,FM_RST_INP
         LHLD        SI_FCB
         CALL        OPEN
         JC          exit_to_tos
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Reset mode of input file, by clearing appropriate file-mode flags
-        ;
-reset_file_state:
-        PUSH        D
-        PUSH        H
-        INX         H
-        MOV         A,M
-        ANI         FM_ASSIGNED
-        MVI         A,FM_BINARY + FM_NO_CLOSE
-        JZ          file_mode_mask_ready
-        MVI         A,FM_INPUT + FM_OUTPUT + FM_BINARY + FM_ASSIGNED + FM_NO_CLOSE
-file_mode_mask_ready:
-        ANA         M
-        MOV         M,A
-        DCX         H
-        ;
-        ; Reset buffer-length of input file
-        ;
-        LXI         D,FCB_DRVFMT
-        DAD         D
-        LXI         D,128
-        MOV         A,M
-        ANI         008H
-        JZ          file_block_size_ready
-        LXI         D,256
-file_block_size_ready:
-        POP         H
-        INX         H
-        INX         H
-        INX         H
-        INX         H
-        MOV         M,E             ; FCB + FCB_BUFLEN
-        INX         H
-        MOV         M,D
-        POP         D
         RET
 
 
@@ -4109,6 +4023,7 @@ write_record_to_obj_file:
 write_record_to_file_loop:
         LDAX        D
         CALL        OUTCHAR
+        JC          exit_to_tos
         INX         D
         DCR         B
         JNZ         write_record_to_file_loop
@@ -4398,8 +4313,19 @@ get_next_input_file_line:
         ;
         ; Increase error-count
         ;
-        LXI         H,total_error_count
-        INR         M
+        PUSH        PSW
+        LHLD        total_error_count
+        XRA         A
+        INX         H
+        MOV         A,L
+        DAA
+        MOV         L,A
+        MOV         A,H
+        ACI         0
+        DAA
+        MOV         H,A
+        SHLD        total_error_count
+        POP         PSW
         RET
 
 
@@ -5648,7 +5574,7 @@ expr_symb_copied:
         ; Pad out the rest of the symbol name with zeroes
         ;
 expr_symb_padding_loop:
-        MOV         A,M
+        MOV         A,B
         ORA         A
         JZ          expr_symb_ready
         MVI         M,NULL
@@ -5848,6 +5774,19 @@ exp_ext_check:
         MOV         A,B
         ANI         BASE_CSEG + BASE_DSEG + BASE_EXT
         JNZ         expr_fault
+        ;
+        ; Also don't allow the current expression part to be subtracted
+        ;
+        LDA         negative_expr_part_flag
+        ANA         A
+        JNZ         expr_fault
+        ;
+        ; Save external symbol reference for the time being
+        ;
+        PUSH        H
+        LHLD        current_ext_symb_nr
+        SHLD        ext_symb_nr_backup
+        POP         H
 
 
 ;//////////////////////////////////////
@@ -5937,6 +5876,13 @@ expr_done_load_flags:
 expr_done_flags_ready:
         XRI         EXP_TP_END
         STA         expression_flags
+        ;
+        ; Recover current external symbol reference
+        ;
+        PUSH        H
+        LHLD        ext_symb_nr_backup
+        SHLD        current_ext_symb_nr
+        POP         H
         RET
 
 
@@ -6261,8 +6207,19 @@ list_error_if_any:
         ;
         LXI         H,listing_error_str_buffer + 15
         CALL        EDBH
-        LXI         H,total_error_count
-        INR         M
+        PUSH        PSW
+        LHLD        total_error_count
+        XRA         A
+        INX         H
+        MOV         A,L
+        DAA
+        MOV         L,A
+        MOV         A,H
+        ACI         0
+        DAA
+        MOV         H,A
+        SHLD        total_error_count
+        POP         PSW
         ;
         ; Add error-string to code listing
         ;
@@ -6319,6 +6276,7 @@ print_str_to_listing:
         ;
         LHLD        SL_FCB
         CALL        PUT
+        JC          exit_to_tos
         ;
         ; Advance lines left on page countdown
         ;
@@ -6389,6 +6347,7 @@ page_number_substr_ready:
         LXI         D,listing_hdr_str_buffer
         LHLD        SL_FCB
         CALL        PUT
+        JC          exit_to_tos
         MVI         C,1
         CALL        feed_listing_lines
         ;
@@ -6438,6 +6397,7 @@ feed_listing_lines:
 listing_feed_loop:
         LXI         D,newline_str
         CALL        PUT
+        JC          exit_to_tos
         DCR         C
         JNZ         listing_feed_loop
         RET
@@ -6851,7 +6811,7 @@ nr_of_assigned_src_errors:
 src_assigned_errors_buffer:
         DS          161
 total_error_count:
-        DS          1
+        DS          2
 current_error_nr:
         DS          1
 
@@ -6968,6 +6928,8 @@ current_ext_symb_nr:
         DS          2
 last_val_ext_symb_nr:
         DS          2
+ext_symb_nr_backup:
+        DS          2
 symbol_class_bitmap:
         DS          1
 nr_of_names_per_listing_line:
@@ -6981,11 +6943,11 @@ name_nr_in_line_count:
 ;//////////////////////////////////////////////////////////////////////////////
 
 source_file_missing_str:
-        DB          'No source file',CR
+        DB          'NO SOURCE FILE',CR
 invalid_output_file_str:
-        DB          'Illegal assignment on SO',CR
+        DB          'ILLEGAL ASSIGNMENT ON SO',CR
 final_err_report_str:
-        DB          'NO ERROR MESSAGES',CR
+        DB          NULL,NULL,'NO ERROR MESSAGES',CR
 end_error_str:
         DB          '      ****ERROR**** END MISSING',CR,NULL
 rasm_title_str:

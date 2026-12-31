@@ -29,10 +29,6 @@
 ;//         should be noted that if SO=:CO: is assigned, the listing will on the
 ;//         contrary not have any pagebreaks.
 ;//
-;//         NOTE: This version relies on a preliminarty version of the TOS-II API,
-;//               so listing from double-sided disks will only work on the Beta-
-;//               version of TOS-II v2.0.
-;//
 ;//
 ;//         Changelog:
 ;//
@@ -103,6 +99,10 @@
 ;//                 -> Adds a bug where attributes B, J and R won't be printed
 ;//                    for double-sided disks
 ;//
+;//             2.0b: Entry at 0x2A0A
+;//
+;//                 -> Adds routine for IBM double-sided drive type
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -129,6 +129,7 @@ CR          EQU     00DH        ; Cartridge Return
 ;
 DISK_TRACK  EQU     00100H      ; Multiplier for floppy disk track
 DISK_SECTOR EQU     00001H      ; Multiplier for floppy disk sector
+DISK_HEAD_1 EQU	    080H        ; Floppy disk sector number mask for disk head 1
 
 ;
 ; XMON system calls
@@ -140,6 +141,7 @@ DSRDW       EQU     00073H      ; Read from disk with wait
 DSRAW       EQU     0007CH      ; Read from disk with wait and translate EBCDIC to ASCII
 LOCDIR      EQU     00085H      ; Look up filetable entry of filename on disk
 DDSRDW      EQU     00097H      ; Read from double-sided disk with wait
+DDSRAW      EQU     000A0H      ; Read from double-sided disk with wait and translate EBCDIC to ASCII
 
 ;
 ; XMON and TOS system data
@@ -158,7 +160,7 @@ PUTSTR      EQU     0FD15H      ; Output string of characters, exclusive CR
 GETBIN      EQU     0FD18H      ; Input a given number of raw bytes
 PUTBIN      EQU     0FD1BH      ; Output a given number of raw bytes
 OPEN        EQU     0FD1EH      ; Open block device
-DNEXTFILE   EQU     0FDB8H      ; Get next file on double-sided disk
+NEXTFILE    EQU     0FE27H      ; Get next file on drive
 
 ;
 ; TOS constants
@@ -176,7 +178,6 @@ SO_FCB      EQU     0FF06H      ; Standard output abstract file FCB pointer
 ; TOS Errors
 ;
 ERROR_20    EQU     020H        ; DELETED DATA RECORD
-ERROR_38    EQU     038H        ; ROUTINE NOT AVAILABLE
 
 ;
 ; TOS file attributes
@@ -1006,9 +1007,10 @@ list_next_file:
         ;
         ; Get next directory entry via iterator
         ;
+        MVI         B,'D'
         LXI         H,directory_iterator
-        CALL        DNEXTFILE
-        JC          end_of_directory
+        CALL        NEXTFILE
+        JC          abort_listing
         SHLD        file_entry_ptr
         ;
         ; Check status of file
@@ -1188,6 +1190,13 @@ d_print_next_atribute:
 
 ;//////////////////////////////////////////////////////////////////////////////
 
+abort_listing:
+        ANA         A
+        STC
+        JNZ         exit_program
+
+;//////////////////////////////////////////////////////////////////////////////
+
 end_of_directory:
         ;
         ; Print overal block count of files on disk
@@ -1317,9 +1326,6 @@ ibm_file_parameter_indexes:
         DB          042H
         DB          04AH
 
-ibm_read_call:
-        DW          00000H
-
 lines_left_on_page_counter:
         DB          24
 
@@ -1344,6 +1350,7 @@ get_ibm_file:
         ; Read file entry, ignore if deleted sector
         ;
         LXI         H,input_data_buffer
+        SHLD        file_entry_ptr
         LDA         directory_file_fcb + FCB_DRVNR
         CALL        DSRAW
         JNC         list_ibm_file
@@ -1365,6 +1372,7 @@ list_ibm_file:
         ;
         ; Check if file is active
         ;
+        LHLD        file_entry_ptr
         LXI         D,ibm_deleted_signature
         CALL        compare_ibm_signature
         JZ          list_next_ibm_file
@@ -1459,41 +1467,205 @@ print_next_ibm_record_param:
         JMP         list_next_ibm_file
 
 
-;//////////////////////////////////////
-
-        ;
-        ; Compare 4-character strings pointed to by DE and HL
-        ;
-compare_ibm_signature:
-        LXI         H,input_data_buffer
-        MVI         B,4
-compare_next_ibm_sig_char:
-        ;
-        ; Compare current character
-        ;
-        LDAX        D
-        CMP         M
-        RNZ
-        ;
-        ; Advance to next character
-        ;
-        DCR         B
-        RZ
-        INX         H
-        INX         D
-        JMP         compare_next_ibm_sig_char
-
-
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
 ;//     Main program: List files on double-sided IBM disk
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
+ibm_second_file_flag:
+        DB          FALSE
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
 use_ibm_dsdd_format:
-        MVI         A,ERROR_38
+        ;
+        ; Prepare directory listing
+        ;
+        XRA         A
+        STA         first_ibm_file_found_flag
+        ;
+        ; List all active IBM file entries, starting at sector 8
+        ;
+        LXI         B,0*DISK_TRACK + 8*DISK_SECTOR
+i_get_ibm_file:
+        ;
+        ; First file of next sector
+        ;
+        XRA         A
+        STA         ibm_second_file_flag
+        ;
+        ; Read file entry, ignore if deleted sector
+        ;
+        LXI         H,input_data_buffer
+        SHLD        file_entry_ptr
+        LDA         directory_file_fcb + FCB_DRVNR
+        CALL        DDSRAW
+        JNC         i_list_ibm_file
+        CPI         ERROR_20
         STC
-        RET
+        JNZ         exit_program
+i_list_next_ibm_file:
+        ;
+        ; Advance to next file entry
+        ;
+        INR         C
+        MOV         A,C
+        CPI         26+1
+        JC          i_get_ibm_file
+        ;
+        ; Advance to second head if done with first head
+        ;
+        MOV         A,B
+        ANA         A
+        JM          i_ibm_listing_done
+        MVI         C,1
+        MVI         B,0 + DISK_HEAD_1
+        JMP         i_get_ibm_file
+
+i_ibm_listing_done:
+        CALL        print_newline
+        JMP         exit_program
+
+i_list_ibm_file:
+        ;
+        ; Check if file is active
+        ;
+        LHLD        file_entry_ptr
+        LXI         D,ibm_deleted_signature
+        CALL        compare_ibm_signature
+        JZ          i_list_ibm_second_file
+        LXI         D,ibm_file_signature
+        CALL        compare_ibm_signature
+        JNZ         unrecognized_floppy_format
+        ;
+        ; Print header and set flag if first file to be listed
+        ;
+        LDA         first_ibm_file_found_flag
+        ORA         A
+        JNZ         i_list_ibm_file_data
+        CALL        print_newline
+        LXI         D,ibm_dir_header_str
+        CALL        print_str
+        MVI         A,TRUE
+        STA         first_ibm_file_found_flag
+i_list_ibm_file_data:
+        ;
+        ; Prepare file entry data for printing
+        ;
+        MVI         A,CR
+        LHLD        file_entry_ptr
+        XCHG
+        LXI         H,00DH
+        DAD         D
+        MOV         M,A
+        LXI         H,01BH
+        DAD         D
+        MOV         M,A
+        LXI         H,021H
+        DAD         D
+        MOV         M,A
+        LXI         H,027H
+        DAD         D
+        MOV         M,A
+        LXI         H,02BH
+        DAD         D
+        MOV         M,A
+        LXI         H,035H
+        DAD         D
+        MOV         M,A
+        LXI         H,048H
+        DAD         D
+        MOV         M,A
+        LXI         H,04FH
+        DAD         D
+        MOV         M,A
+        ;
+        ; Print left margin
+        ;
+        CALL        print_newline
+        PUSH        B
+        MVI         B,10
+        CALL        print_spaces
+        ;
+        ; Print filename
+        ;
+        LHLD        file_entry_ptr
+        LXI         D,005H
+        DAD         D
+        XCHG
+        CALL        print_partial_str
+        MVI         B,2
+        CALL        print_spaces
+        ;
+        ; Print record length
+        ;
+        LHLD        file_entry_ptr
+        LXI         D,018H
+        DAD         D
+        XCHG
+        MVI         C,3
+i_print_next_ibm_record_len_char:
+        LDAX        D
+        CALL        print_char
+        INX         D
+        DCR         C
+        JNZ         i_print_next_ibm_record_len_char
+        ;
+        ; Print remaining file parameters using list of indexes
+        ;
+        MVI         C,6
+        LXI         H,ibm_file_parameter_indexes
+i_print_next_ibm_record_param:
+        MVI         B,2
+        CALL        print_spaces
+        ;
+        ; Point to parameter using current index
+        ;
+        XCHG
+        LHLD        file_entry_ptr
+        XCHG
+        PUSH        H
+        MOV         L,M
+        MVI         H,000H
+        DAD         D
+        XCHG
+        POP         H
+        ;
+        ; Print parameter and advance to next index
+        ;
+        CALL        print_partial_str
+        INX         H
+        DCR         C
+        JNZ         i_print_next_ibm_record_param
+        ;
+        ; Done listing IBM file
+        ;
+        POP         B
+i_list_ibm_second_file:
+        ;
+        ; Check for first head, this is single-density so one file per sector
+        ;
+        MOV         A,B
+        ANA         A
+        JP          i_list_next_ibm_file
+        ;
+        ; Otherwise, check if second file has been listed
+        ;
+        LDA         ibm_second_file_flag
+        ANA         A
+        JNZ         i_get_ibm_file
+        ;
+        ; If not, list second file of double-density sector
+        ;
+        MVI         A,TRUE
+        STA         ibm_second_file_flag
+        LHLD        file_entry_ptr
+        LXI         D,080H
+        DAD         D
+        SHLD        file_entry_ptr
+        JMP         i_list_ibm_file
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -1658,6 +1830,38 @@ decimal_magnitude_list:
         DB          0FFH,0FFH,09CH
         DB          0FFH,0FFH,0F6H
         DB          0FFH,0FFH,0FFH
+
+
+;//////////////////////////////////////////////////////////////////////////////
+
+        ;
+        ; Compare 4-character strings pointed to by DE and HL
+        ;
+compare_ibm_signature:
+        PUSH        H
+        PUSH        B
+        LHLD        file_entry_ptr
+        MVI         B,4
+compare_next_ibm_sig_char:
+        ;
+        ; Compare current character
+        ;
+        LDAX        D
+        CMP         M
+        JNZ         ibm_sig_comparasion_done
+        ;
+        ; Advance to next character
+        ;
+        DCR         B
+        JZ          ibm_sig_comparasion_done
+        INX         H
+        INX         D
+        JMP         compare_next_ibm_sig_char
+
+ibm_sig_comparasion_done:
+        POP         B
+        POP         H
+        RET
 
 
 ;//////////////////////////////////////////////////////////////////////////////

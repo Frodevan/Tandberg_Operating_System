@@ -67,6 +67,10 @@
 ;//                 -> Now supports double-sided double-density floppy
 ;//                 -> Default changed to :D0:
 ;//
+;//             2.0b: Entry at 0x2810
+;//
+;//                 -> Use TOS-II built-in API for filename and file handling
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -84,9 +88,7 @@ CR          EQU     00DH        ; Cartridge Return
 ; XMON system calls
 ;
 DSWRW       EQU     00076H      ; Write to disk with wait
-LOCDIR      EQU     00085H      ; Look up filetable entry of filename on disk
 DDSWRW      EQU     0009AH      ; Write to double-sided disk with wait
-DLOCDIR     EQU     000CDH      ; Look up filetable entry of filename on double-sided disk
 
 ;
 ; XMON and TOS system data
@@ -99,17 +101,25 @@ TRK         EQU     02731H      ; Pointer to block address of next directory dat
 ; TOS system calls
 ;
 INCHAR      EQU     0FD09H      ; Input single character
-OUTCHAR     EQU     0FD0CH      ; Output single character
 PUT         EQU     0FD12H      ; Output string of characters, inclusive CR
-PUTSTR      EQU     0FD15H      ; Output string of characters, exclusive CR
-DFILENAME   EQU     0FDBBH      ; Input TOS filename for double-sided disk
-FILENAME    EQU     0FDCDH      ; Input TOS filename
+LOCDIR_TOS2 EQU     0FE24H      ; Look up filetable entry for TOS-II filename
+GETFNAME    EQU     0FE42H      ; Input TOS-II filename
+PUTFNAME    EQU     0FE45H      ; Output TOS-II filename
+UPCHAR      EQU     0FE54H      ; Convert single character to uppercase
 
 ;
 ; TOS standard files
 ;
 CI_FCB      EQU     0FF00H      ; Console input abstract file FCB pointer
 CO_FCB      EQU     0FF02H      ; Console output abstract file FCB pointer
+
+;
+; TOS file attributes
+;
+ATTR_I      EQU     001H        ; Invisible file
+ATTR_S      EQU     002H        ; System file
+ATTR_W      EQU     004H        ; Write-protected file
+ATTR_X      EQU     040H        ; Direct-access file
 
 ;
 ; TOS-II file attributes byte 1
@@ -122,14 +132,6 @@ ATTR_X_DSDD EQU     080H        ; Direct-access file
 ; TOS-II file attributes byte 2
 ;
 ATTR_I_DSDD EQU     001H        ; Invisible file
-
-;
-; TOS-II file attributes
-;
-ATTR_I_DSDD EQU     001H        ; Invisible file
-ATTR_S_DSDD EQU     004H        ; System file
-ATTR_W_DSDD EQU     040H        ; Write-protected file
-ATTR_X_DSDD EQU     080H        ; Direct-access file
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -155,15 +157,14 @@ file_entry_ptr:
 
 filename_drive_nr:
         DB          0
+filename_drive_type:
+        DB          'D'
 filename_str:
-        DS          13
+        DS          9
 input_char:
         DB          000H
 file_entry_attribute_byte_ptr:
         DW          00000H
-
-drive_designator_str:
-        DB          ':D0:',CR
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -197,9 +198,9 @@ prune_leading_spaces_loop:
         JNZ         done_selecting_drive
         CALL        INCHAR
         RC
-        CALL        to_uppercase
+        CALL        UPCHAR
         STA         input_char
-        STA         drive_designator_str+1
+        STA         filename_drive_type
         CPI         'D'
         JZ          valid_device_type
         CPI         'F'
@@ -225,7 +226,7 @@ done_selecting_drive:
         ; Check drive type
         ;
         PUSH        PSW
-        LDA         drive_designator_str+1
+        LDA         filename_drive_type
         CPI         'D'
         JZ          do_double_density_file
         POP         PSW
@@ -241,7 +242,8 @@ done_selecting_drive:
         ; Get filename and check that correct deliminer is used
         ;
         LXI         D,filename_str
-        CALL        FILENAME
+        MVI         B,'F'
+        CALL        GETFNAME
         RC
         STA         input_char
         CPI         ','
@@ -250,8 +252,9 @@ done_selecting_drive:
         ; Look up file entry for floppy disk
         ;
         LDA         filename_drive_nr
+        MVI         B,'F'
         LXI         H,filename_str
-        CALL        LOCDIR
+        CALL        LOCDIR_TOS2
         RC
         XRA         A
         ORA         M
@@ -286,7 +289,7 @@ valid_attribute_operation:
         LHLD        CI_FCB
         CALL        INCHAR
         RC
-        CALL        to_uppercase
+        CALL        UPCHAR
         STA         input_char
         MVI         B,ATTR_I
         CPI         'I'
@@ -350,7 +353,10 @@ attribute_changed:
         ;
         ; All attribute changes done, print filename
         ;
-        CALL        print_full_file_ref
+        LXI         H,filename_str
+        LDA         filename_drive_nr
+        MVI         B,'F'
+        CALL        PUTFNAME
         RC
         ;
         ; Write changes back to disk
@@ -383,7 +389,8 @@ do_double_density_file:
         ; Get filename and check that correct deliminer is used
         ;
         LXI         D,filename_str
-        CALL        DFILENAME
+        MVI         B,'D'
+        CALL        GETFNAME
         RC
         STA         input_char
         CPI         ','
@@ -392,8 +399,9 @@ do_double_density_file:
         ; Look up file entry for double-sided floppy disk
         ;
         LDA         filename_drive_nr
+        MVI         B,'D'
         LXI         H,filename_str
-        CALL        DLOCDIR
+        CALL        LOCDIR_TOS2
         RC
         XRA         A
         ORA         M
@@ -428,7 +436,7 @@ d_valid_attribute_operation:
         LHLD        CI_FCB
         CALL        INCHAR
         RC
-        CALL        to_uppercase
+        CALL        UPCHAR
         STA         input_char
         LHLD        file_entry_attribute_byte_ptr
         MVI         B,ATTR_S_DSDD
@@ -492,7 +500,10 @@ d_attribute_changed:
         ;
         ; All attribute changes done, print filename
         ;
-        CALL        print_full_file_ref
+        LXI         H,filename_str
+        LDA         filename_drive_nr
+        MVI         B,'D'
+        CALL        PUTFNAME
         RC
         ;
         ; Write changes back to disk
@@ -561,108 +572,6 @@ invalid_parameters:
 invalid_attribute:
         LXI         D,unknown_attribute_str
         JMP         print_string_and_quit
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Subroutines
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Convert character to uppercase
-        ;
-to_uppercase:
-        CPI         'a'
-        RM
-        CPI         'z'+1
-        RP
-        ANI         0DFH
-        RET
-
-
-;//////////////////////////////////////////////////////////////////////////////
-
-        ;
-        ; Print full filename
-        ;
-print_full_file_ref:
-        ;
-        ; Print file designator
-        ;
-        LHLD        CO_FCB
-        LXI         D,drive_designator_str
-        LDA         filename_drive_nr
-        ADI         '0'
-        STA         drive_designator_str+2
-        CALL        PUTSTR
-        RC
-        ;
-        ; print first part of filename
-        ;
-        LXI         D,filename_str
-        MVI         B,6
-print_file_name:
-        LDAX        D
-        ORA         A
-        JZ          dont_pad_filename_tail
-        CALL        OUTCHAR
-        RC
-        INX         D
-        DCR         B
-        JNZ         print_file_name
-dont_pad_filename_tail:
-        ;
-        ; Prepare to print file extension
-        ;
-        MOV         C,B
-        MVI         B,3
-        LXI         D,filename_str+6
-        ;
-        ; Adjust for longer filename-field on double-sided disks
-        ;
-        LDA         drive_designator_str+1
-        CPI         'D'
-        JNZ         ready_to_print_file_ext
-        INX         D
-        INX         D
-ready_to_print_file_ext:
-        ;
-        ; Print dot before extension, but only if file has one
-        ;
-        LDAX        D
-        ORA         A
-        JZ          done_printing_file_ext
-        MVI         A,'.'
-        CALL        OUTCHAR
-        RC
-        ;
-        ; Print file extension
-        ;
-print_next_file_ext_char:
-        LDAX        D
-        ORA         A
-        JZ          done_printing_file_ext
-        CALL        OUTCHAR
-        RC
-        INX         D
-        DCR         B
-        JNZ         print_next_file_ext_char
-done_printing_file_ext:
-        ;
-        ; Pad out remaining field with spaces after filename + ext
-        ;
-        MOV         A,C
-        ADD         B
-        INR         A
-        MOV         B,A
-pad_file_ext_loop:
-        MVI         A,' '
-        CALL        OUTCHAR
-        RC
-        DCR         B
-        JNZ         pad_file_ext_loop
-        RET
 
 
 ;//////////////////////////////////////////////////////////////////////////////
