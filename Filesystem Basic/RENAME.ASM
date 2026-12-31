@@ -73,6 +73,8 @@
 ;//                 -> Makes :D0: the default drive
 ;//                 -> Tabulates out printed TOS filenames
 ;//
+;//             2.0b: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -165,37 +167,11 @@ ATTR_F_DSDD EQU     020H        ; Format file
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Data
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ORG         02800H
-old_file_dir_entry_ptr:
-        DW          00000H
-
-drive_nr:
-        DB          0
-ibm_read_call_ptr:
-        DS          2
-ibm_write_call_ptr:
-        DS          2
-input_char:
-        DS          1
-old_filename:
-        DS          13
-new_filename:
-        DS          13
-
-drive_designator_str:
-        DB          ':D0:',CR
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
 ;//     Main program: Initialization
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
+        ORG         02800H
 start:
         ;
         ; Scan for first character of mandatory command line argument
@@ -261,6 +237,87 @@ drive_set:
         JZ          rename_ibm_sssd_file
         JMP         invalid_drive
 
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
+;//     Main program: Termination
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+new_tos_file_exists:
+        LXI         D,new_filename
+        CALL        print_filename
+file_exists:
+        LXI         D,exists_str
+        JMP         print_and_quit
+
+
+;//////////////////////////////////////
+
+old_tos_file_not_found:
+        LXI         D,old_filename
+        CALL        print_filename
+file_not_found:
+        LXI         D,not_found_str
+        JMP         print_and_quit
+
+
+;//////////////////////////////////////
+
+        ;
+        ; Print final status and quit after successful rename
+        ;
+tos_file_rename_done:
+        LXI         D,old_filename
+        CALL        print_filename
+file_rename_done:
+        LXI         D,renamed_str
+
+
+;//////////////////////////////////////
+
+
+        ;
+        ; Print status message, cleanup, and quit
+        ;
+print_and_quit:
+        LHLD        CO_FCB
+        CALL        PUT
+        RC
+        ;
+        ; Flush remaining command line arguments before exiting
+        ;
+        LDA         input_char
+flush_next_char:
+        CPI         CR
+        RZ
+        LHLD        CI_FCB
+        CALL        INCHAR
+        RC
+        JMP         flush_next_char
+
+
+;//////////////////////////////////////
+
+invalid_drive:
+        LXI         D,invalid_drive_str
+        JMP         print_and_quit
+
+
+;//////////////////////////////////////
+
+invalid_input:
+        LXI         D,invalid_args_str
+        JMP         print_and_quit
+
+
+;//////////////////////////////////////
+
+old_file_protected:
+        LXI         D,old_filename
+        CALL        print_filename
+        LXI         D,protected_str
+        JMP         print_and_quit
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
@@ -366,6 +423,17 @@ d_copy_filename_loop:
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
+;//     Main program: Rename double-sided IBM disk file
+;//
+;//////////////////////////////////////////////////////////////////////////////
+
+rename_ibm_dsdd_file:
+        MVI         A,ERROR_38
+        STC
+        RET
+
+;//////////////////////////////////////////////////////////////////////////////
+;//
 ;//     Main program: Rename single-sided TOS disk file
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
@@ -459,18 +527,6 @@ f_copy_filename_loop:
         CALL        DSWRW
         RC
         JMP         tos_file_rename_done
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
-;//     Main program: Rename double-sided IBM disk file
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-rename_ibm_dsdd_file:
-        MVI         A,ERROR_38
-        STC
-        RET
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -665,88 +721,6 @@ compare_ibm_filename_done:
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Main program: Termination
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-new_tos_file_exists:
-        LXI         D,new_filename
-        CALL        print_filename
-file_exists:
-        LXI         D,exists_str
-        JMP         print_and_quit
-
-
-;//////////////////////////////////////
-
-old_tos_file_not_found:
-        LXI         D,old_filename
-        CALL        print_filename
-file_not_found:
-        LXI         D,not_found_str
-        JMP         print_and_quit
-
-
-;//////////////////////////////////////
-
-        ;
-        ; Print final status and quit after successful rename
-        ;
-tos_file_rename_done:
-        LXI         D,old_filename
-        CALL        print_filename
-file_rename_done:
-        LXI         D,renamed_str
-
-
-;//////////////////////////////////////
-
-
-        ;
-        ; Print status message, cleanup, and quit
-        ;
-print_and_quit:
-        LHLD        CO_FCB
-        CALL        PUT
-        RC
-        ;
-        ; Flush remaining command line arguments before exiting
-        ;
-        LDA         input_char
-flush_next_char:
-        CPI         CR
-        RZ
-        LHLD        CI_FCB
-        CALL        INCHAR
-        RC
-        JMP         flush_next_char
-
-
-;//////////////////////////////////////
-
-invalid_drive:
-        LXI         D,invalid_drive_str
-        JMP         print_and_quit
-
-
-;//////////////////////////////////////
-
-invalid_input:
-        LXI         D,invalid_args_str
-        JMP         print_and_quit
-
-
-;//////////////////////////////////////
-
-old_file_protected:
-        LXI         D,old_filename
-        CALL        print_filename
-        LXI         D,protected_str
-        JMP         print_and_quit
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
 ;//     Subroutines
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
@@ -883,7 +857,7 @@ print_next_ibm_filename_char:
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Strings
+;//     Strings and data
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
@@ -899,3 +873,23 @@ invalid_drive_str:
         DB          'IMPROPER UNIT SPECIFICATION',CR
 invalid_args_str:
         DB          'IMPROPER PARAMETER LIST',CR
+
+old_file_dir_entry_ptr:
+        DW          00000H
+
+drive_nr:
+        DB          0
+ibm_read_call_ptr:
+        DS          2
+ibm_write_call_ptr:
+        DS          2
+input_char:
+        DS          1
+
+drive_designator_str:
+        DB          ':D0:',CR
+
+old_filename:
+        DS          13
+new_filename:
+        DS          13

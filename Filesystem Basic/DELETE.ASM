@@ -66,6 +66,8 @@
 ;//                    sided IBM format is recognized but not implemented
 ;//                 -> Changes default drive to :D0:
 ;//
+;//             2.0b: Entry at 0x2800
+;//
 
 
 ;//////////////////////////////////////////////////////////////////////////////
@@ -170,44 +172,11 @@ ATTR_F_DSDD EQU     020H        ; Format file
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Data
-;//
-;//////////////////////////////////////////////////////////////////////////////
-
-        ORG         02800H
-ibm_read_call_ptr:
-        DW          00000H
-ibm_write_call_ptr:
-        DW          00000H
-file_entry_data_ptr:
-        DW          00000H
-linking_block_track_sector:
-        DW          00000H
-drive_nr:
-        DB          0
-filename_str:
-        DS          13
-input_char:
-        DB          NULL
-tos_dsdd_signature:
-        DB          'TANDBERG'
-mapfile_name:
-        DB          'ISIS',NULL,NULL
-        DB          'MAP'
-
-drive_designator:
-        DB          ':D0:',CR
-
-data_buffer:
-        DS          256
-
-
-;//////////////////////////////////////////////////////////////////////////////
-;//
 ;//     Main program: Initialization
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
+        ORG         02800H
 start:
 beginning:
         ;
@@ -913,7 +882,7 @@ to_uppercase:
 
 ;//////////////////////////////////////////////////////////////////////////////
 ;//
-;//     Strings
+;//     Strings and data
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
@@ -927,3 +896,29 @@ improper_unit_str:
         DB          'IMPROPER UNIT SPECIFICATION',CR
 improper_params_str:
         DB          'IMPROPER PARAMETER LIST',CR
+
+ibm_read_call_ptr:
+        DW          00000H
+ibm_write_call_ptr:
+        DW          00000H
+file_entry_data_ptr:
+        DW          00000H
+linking_block_track_sector:
+        DW          00000H
+drive_nr:
+        DB          0
+input_char:
+        DB          NULL
+tos_dsdd_signature:
+        DB          'TANDBERG'
+mapfile_name:
+        DB          'ISIS',NULL,NULL
+        DB          'MAP'
+
+drive_designator:
+        DB          ':D0:',CR
+filename_str:
+        DS          13
+
+data_buffer:
+        DS          256
