@@ -42,10 +42,6 @@
 ;//               in TOS v1.7, and as such this version will require TOS v1.7 in
 ;//               order to run with the S argument.
 ;//
-;//         NOTE: Cannot be used with later TOS v1.8 due to the program overwriting
-;//               parts of TOS. As such, TOS v1.8 and v1.81 needs the approproate
-;//               later version of FORMAT that accounts for this.
-;//
 ;//         NOTE: Due to a bug, at least 48KB user-RAM is required to prevent a
 ;//               full system crash when copying large files.
 ;//
@@ -76,11 +72,11 @@
 ;//                 -> Optimizes parsing of drive type
 ;//                 -> Gets system drive from command line buffer instead of
 ;//                    blindly assuming :F0: to be the system disk
-;//                 -> Replaces the skeleton-code from v1.3 with working code that
+;//                 -> Replaces the skeleton-code from v1.2 with working code that
 ;//                    transfers the system
 ;//                 -> Adds the S command line argument for drive type M
 ;//                 -> Flushes excess input on exit
-;//                 -> Fixes the map/message-file preparation bug from v1.3
+;//                 -> Fixes the map/message-file preparation bug from v1.2
 ;//                 -> Has a bug where the drive-requirements for the S argument
 ;//                    is only being checked if a floppy disk is being formatted
 ;//
@@ -119,6 +115,10 @@
 ;//                 -> Introduces a bug where operation aborted status won't be
 ;//                    printed if opening directory file fails before system copy
 ;//                    from a floppy disk
+;//
+;//             1.7b: Entry at 0xBC79
+;//
+;//                 -> Fixes the S argument drive-check bug from v1.7a
 ;//
 
 
@@ -294,7 +294,7 @@ scratchpad_ram:
 ;//
 ;//////////////////////////////////////////////////////////////////////////////
 
-        ORG         0C000H
+        ORG         0BA00H
 program_origin:
         JMP         beginning
 
@@ -659,8 +659,9 @@ use_intel_drive:
         CALL        FILENAME
         RC
         STA         input_char
+        STA         user_option_flag
         CPI         CR
-        JZ          set_user_option_flag_for_disk
+        JZ          format_intel_disk
         ;
         ; Check if system-transfer switch is set in args
         ;
@@ -688,7 +689,6 @@ use_intel_drive:
         JZ          update_intel_label
         CPI         'S'
         JNZ         invalid_cli_args
-set_user_option_flag_for_disk:
         STA         user_option_flag
         ;
         ; Make sure to not format system drive if system-transfer switch is set
